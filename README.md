@@ -253,14 +253,14 @@ NOTICE.md / CHANGELOG.md    来源记录 / 变更记录
 
 ## 已知限制
 
-- **当前真实上游聊天返回 PARSE_ERROR「响应解析失败」**：2026-12-16 20:40 之前的既有记录就是「响应解析失败」；2026-12-17 经 3426 的验收记录显示 `ddesign/qwen3.8-flash` 非流式返回 502 `api_error: 堆友Agent did not stream: 响应解析失败`，流式返回 200 但没有任何事件或正文（0 事件）。本轮只做本地 mock 与文档整理，未复测真实上游，**未验证真机聊天**。
-- **第三、四轮改动未实机验证**：回显/SSE（等价回声归一公开 id）、公开模型 id 清理后宿主 UI 是否不再显示 rawId/tell 小字、真实 429/403 文案与 `Retry-After`、目录接口失败形态、`X-Magpie-Catalog` 宿主是否透出、冷却与并发闸门在真实账号的表现，均只经过本地单测/mock；未执行 `plugin off/on`，未重载运行中的网关。
+- **当前真实上游聊天返回 PARSE_ERROR「响应解析失败」**：2026-12-16 20:40 之前的既有记录就是「响应解析失败」；2026-12-17 经 3426 的验收记录显示 `ddesign/qwen3.8-flash` 非流式返回 502 `api_error: 堆友Agent did not stream: 响应解析失败`，流式返回 200 但没有任何事件或正文（0 事件）。2026-12-17 21:48 重启后复测 `ddesign/kimi-k2.7-code` 仍返回 HTTP 200 `application/json` `{"code":"PARSE_ERROR","success":false,"message":"响应解析失败"}`，上游既有问题仍在，**真机聊天未通过**。
+- **回显与公开 id 的实机覆盖**：回显/SSE（等价回声归一公开 id）与公开模型 id 清理已通过本地单测/mock，网关与窗口已重启加载新代码；但 ddesign 上游当前返回 PARSE_ERROR，回显未能在真机验证。宿主 UI 是否不再显示 rawId/tell 小字、真实 429/403 文案与 `Retry-After`、目录接口失败形态、`X-Magpie-Catalog` 宿主是否透出、冷却与并发闸门在真实账号的表现未逐项实测。
 - **并发**：`package.json` 未声明 `maxConcurrency`（宿主实测值未知，契约测试要求无实测不写）；本地闸门默认每账号 1 个在途请求 + 250ms 间隔。
 - **目录缓存**：媒体目录 5 分钟 TTL；文本 25 模型来自静态目录，不实时刷新；目录失败时按上文 stale 标记兜底。
 - **重试边界**：只在输出前重试（网络错误、首包超时、空流、502/503/504）；429 不自动重试，透传 `Retry-After` 并开启本地冷却；媒体建任务不重试。
 - **403 改写**：上游 403 不再原样透传正文，改为结构化 JSON + 中文 `hint`（有意偏离）。
-- **模型回显**：只把等价回声（目录公开 id、显示名、`apiId`、旧公开 id 别名）归一为目录公开 id，未知或换模型的值透传；上游真实回声值未复测。
-- **模型 id**：文本 6 个公开 id 已改干净 slug（`kimi-k2.7-code`、`minimax-m3`、`claude-sonnet-5-bedrock`、`claude-sonnet-5-vertex`、`deepseek-v4-flash-0731`、`gemini-3-pro-preview`），`apiId` 保留上游真实 id；旧公开 id 仍可作请求别名，但宿主 UI 是否已不再显示 rawId/tell 小字未实机确认。
+- **模型回显**：只把等价回声（目录公开 id、显示名、`apiId`、旧公开 id 别名）归一为目录公开 id，未知或换模型的值透传；真机因上游 PARSE_ERROR 未能验证回显。
+- **模型 id**：文本 6 个公开 id 已改干净 slug（`kimi-k2.7-code`、`minimax-m3`、`claude-sonnet-5-bedrock`、`claude-sonnet-5-vertex`、`deepseek-v4-flash-0731`、`gemini-3-pro-preview`），`apiId` 保留上游真实 id；旧公开 id 仍可作请求别名，宿主 UI 是否不再显示 rawId/tell 小字未逐项目检。
 - **媒体**：视频参考图/参考视频、图片编辑未接；`自由灵感模版 (I2I)-image` 文本生图上游返回 400「模型约束不存在」，原样透传；视频只实测过 `HappyWan` 文生视频，其它 18 个视频模型未逐一实调；51 个模型未逐一实调。
 - **签到**：默认只领每日签到；其余任务需 `checkinClaimTasks` 或 `DDESIGN_CHECKIN_CLAIM_TASKS` 开关；captcha 如实报告不代解。
 - **导出账号**：默认仍导出明文凭据到 `~/Downloads`（二次确认、`0600`、Windows ACL 提示）；可用 `exportRedact` 或 `DDESIGN_EXPORT_REDACT=1` 导出脱敏副本。
