@@ -1,4 +1,29 @@
-# 更新记录
+# CHANGELOG
+
+## 0.3.7-local.20261217 — 2026-12-17（第三轮本地打磨 + 文档整理）
+
+改了什么：
+- 回显与 SSE（新增 `src/echo-model.mjs`、`src/sse.mjs`）：聊天 JSON/SSE 统一修正。`model` 只把与请求等价的目录 id / 显示名 / apiId / 旧别名回写为请求 id，未知值、缺失值与其它模型名原样透传（不掩盖真实换模型）；`reasoning_content` ↔ `reasoning` 在 message/delta/根层双写。SSE 逐行跨 chunk 保留 LF/CRLF 与空行，多行 `data:` 按规范拼接，`[DONE]` 后停读、缺失时在已转发数据后补齐，空流不补。
+- 错误与请求层（`src/errors.mjs` + 新增 `src/redact.mjs`）：429 解析 `Retry-After`（秒/小数/HTTP 日期，`retry-after-ms` 优先）并原样透传正文与头，同时按账号开启本地冷却（冷却期内新请求返回 429 `account_cooldown` + 整数秒 `Retry-After`，不发上游）；403 拆 `risk_control` / `content_filtered` / `permission_denied` 并附中文 `hint`（风控同时开启指数退避冷却）；`AbortError`→499 `request_aborted`、`TimeoutError`→504 `upstream_timeout`、连通错误→502；生成的错误文案、usage 错误与摘要经 `redactText` 脱敏（cookie/csrf/authorization/token/Bearer/JWT/`sk-`/手机号中段）。
+- 请求韧性（新增 `src/http.mjs`、`src/gate.mjs`）：聊天首包 60s、SSE 空闲 120s、媒体/积分 JSON 请求 30s 超时（统一 `TimeoutError`）；聊天仅在输出前重试（网络错误、首包超时、空流、502–504，默认 1 次线性退避），已输出后断流不重试，429 不自动重试，媒体建任务不重试；每账号并发闸门（默认 1 并发 + 250ms 间隔）+ 429/风控冷却（封顶 30 分钟）；清单未声明 `maxConcurrency`（无实测依据）。
+- 目录缓存（新增 `src/catalog.mjs`）：媒体目录 TTL 5 分钟 + single-flight + last-good；失败不缓存；过期刷新失败回 last-good 并标 `last-good-stale`，首次失败走静态目录兜底并标 `static-stale` / `static-unconfirmed`；图片响应头 `X-Magpie-Catalog` 明示来源，不掩盖 stale。
+- 签到与导出（`src/checkin.mjs`、`src/export-accounts.mjs`、`index.mjs`）：签到默认只领每日签到（不消耗积分），问卷/体验等风险任务需 `checkinClaimTasks: true` 或 `DDESIGN_CHECKIN_CLAIM_TASKS=1`；captcha 如实返回 `{ outcome: "failed", captcha: true, message }`，不代解；登录失效返回 `signIn: "expired"`。导出账号默认行为不变（明文 + 二次确认 + 0600 + ACL 提示），新增 `exportRedact: true` / `DDESIGN_EXPORT_REDACT=1` 脱敏导出（凭据字段 `[REDACTED]`、文件名 `-redacted-`）。
+- 工程：`package.json` 增加 `test` / `check` / `doctor` / `probe` 脚本与 `files`（NOTICE.md、docs、scripts）；新增 `scripts/doctor.mjs`（无凭据无网络自检）、`scripts/probe-live.mjs`（默认 dry-run，`--confirm` 才经 3426 shim 发最小探测，禁止直连 3425）；`scripts/check.mjs` 扩到 107 项（脚本、文件存在、30 个 mjs `node --check`、51 模型计数、README/NOTICE/doctor/probe 约束）；README 重写（51 模型表、文件对照、选项/环境变量、已知限制、测试现状）；新增 `NOTICE.md`；更新 `docs/protocol.md`、`docs/parity.md`。
+- 测试：既有 36 项全过并新增 38 项（共 74 项）：`tests/echo-sse.test.mjs`、`tests/errors-r3.test.mjs`、`tests/resilience.test.mjs`、`tests/checkin-export-r3.test.mjs`。`tests/errors.test.mjs` 中 429 后的 5xx 断言改用新 loader 实例（429 现在会开启账号冷却，属有意新行为）。
+- 文档整理（2026-12-17 夜）：按 bohr 仓库风格统一 README（居中标题、徽章、`<sub>` 来源行、通道与能力、51 模型目录、登录与续期、额度、签到与插件选项、安装与测试、目录结构、已知限制、许可与来源）、NOTICE.md 与 CHANGELOG.md；新增 `assets/icon.png`、`.gitattributes`、`.github/workflows/test.yml`；`package.json` 补 `author` / `repository` / `homepage` / `bugs` / `keywords` 与 `files` 的 `assets`；已知限制写明真实上游聊天返回 PARSE_ERROR「响应解析失败」（2026-12-16 20:40 前既有记录，2026-12-17 经 3426 复测非流式 502 / 流式空流）且未验证真机。未改插件代码与测试语义。
+
+怎么验证：
+- `node --test "tests/*.test.mjs"`：74 项全部通过，0 失败，exit 0。
+- `node scripts/check.mjs`：107 项全部通过，exit 0（含语法检查）。
+- `node scripts/doctor.mjs`：24 项全部通过，exit 0。
+- 所有改动与新增 `.mjs` 文件 `node --check` exit 0。
+- 补丁集（项目内部台账，不在仓库内）在 0.3.7 干净基线的临时副本上实测 `git apply -p1 --check`、apply、`reapply.ps1` 通过。
+- 证据档位：单元/端到端 mock、静态审查；**实机未验证**。
+
+未验证：
+- 未执行 `magpie plugin off/on`、未重启网关；运行中的网关是否加载新代码未验证。
+- 未发真实上游请求：真实 429/403 文案、`Retry-After`、SSE 真实帧结构/多行 data、模型回声真实值、目录接口失败形态、冷却与并发闸门在真实账号的表现、`X-Magpie-Catalog` 宿主是否透出均未复测。真实聊天仍返回 PARSE_ERROR「响应解析失败」（既有记录与 2026-12-17 经 3426 的复测），真机聊天不可用未验证已修复。
+- 上游仓库 404 未处置；`export-accounts` 默认仍为明文（仅新增可选的脱敏导出）。
 
 ## 0.3.7 — 2026-12-16 模型目录对齐 live、视频宿主契约与能力修复
 

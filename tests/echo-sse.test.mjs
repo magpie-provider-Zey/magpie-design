@@ -1,0 +1,205 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+
+import { rewriteJsonText, rewriteResponse, rewriteSsePayload, rewriteSseStream } from "../src/echo-model.mjs"
+import { transformSseStream, transformSseText } from "../src/sse.mjs"
+import { loaderHook } from "../src/hooks.mjs"
+
+const AUTH = { access: "a=1", metadata: { cookie: "a=1", csrf: "c=2" } }
+
+async function withFetch(handler, run) {
+  const original = globalThis.fetch
+  globalThis.fetch = handler
+  try {
+    return await run()
+  } finally {
+    globalThis.fetch = original
+  }
+}
+
+function chunkedStream(parts) {
+  const encoder = new TextEncoder()
+  return new ReadableStream({
+    start(controller) {
+      for (const part of parts) controller.enqueue(encoder.encode(part))
+      controller.close()
+    },
+  })
+}
+
+test("JSON 回显：等价的目录名/显示名回写成请求 id，未知值与真实换模型透传", () => {
+  const renamed = rewriteJsonText(JSON.stringify({ id: "x", model: "Claude Sonnet 5", choices: [] }), "claude-sonnet-5")
+  assert.equal(JSON.parse(renamed).model, "claude-sonnet-5")
+
+  const same = JSON.stringify({ id: "x", model: "claude-sonnet-5", choices: [] })
+  assert.equal(rewriteJsonText(same, "claude-sonnet-5"), same)
+
+  const swapped = JSON.stringify({ id: "x", model: "claude-sonnet-4-6", choices: [] })
+  assert.equal(rewriteJsonText(swapped, "claude-sonnet-5"), swapped)
+
+  const unknown = JSON.stringify({ id: "x", model: "mystery-model-v9", choices: [] })
+  assert.equal(rewriteJsonText(unknown, "claude-sonnet-5"), unknown)
+
+  const missing = JSON.stringify({ id: "x", choices: [] })
+  assert.equal(rewriteJsonText(missing, "claude-sonnet-5"), missing)
+
+  // 旧别名（带分组后缀）仍等价
+  const alias = JSON.stringify({ model: "万相2.7-image (I2I)" })
+  const legacy = rewriteJsonText(alias, "万相2.7-image (I2I)-image")
+  assert.equal(JSON.parse(legacy).model, "万相2.7-image (I2I)-image")
+
+  assert.equal(rewriteJsonText("not json", "claude-sonnet-5"), "not json")
+  assert.equal(rewriteJsonText("[1,2,3]", "claude-sonnet-5"), "[1,2,3]")
+})
+
+test("reasoning 双写：message/delta/根层 reasoning_content ↔ reasoning", () => {
+  const message = JSON.parse(rewriteJsonText(JSON.stringify({
+    model: "claude-sonnet-5",
+    choices: [{ message: { role: "assistant", content: "hi", reasoning_content: "先想" } }],
+  }), "claude-sonnet-5"))
+  assert.equal(message.choices[0].message.reasoning, "先想")
+  assert.equal(message.choices[0].message.reasoning_content, "先想")
+
+  const delta = JSON.parse(rewriteSsePayload(JSON.stringify({
+    choices: [{ delta: { reasoning: "再想" } }],
+  }), ""))
+  assert.equal(delta.choices[0].delta.reasoning_content, "再想")
+
+  const root = JSON.parse(rewriteJsonText(JSON.stringify({ reasoning: "根" }), ""))
+  assert.equal(root.reasoning_content, "根")
+
+  // 两边都有值时不动原文
+  const both = JSON.stringify({ choices: [{ delta: { reasoning_content: "a", reasoning: "b" } }] })
+  assert.equal(rewriteJsonText(both, ""), both)
+})
+
+test("SSE 逐行保留：跨 chunk 的 LF/CRLF、空行与注释原样", async () => {
+  const input = ": ping\r\n\r\ndata: {\"model\":\"claude-sonnet-5\"}\r\n\r\ndata: [DONE]\r\n\r\n"
+  const stream = chunkedStream([": pi", "ng\r", "\n\r\ndata: {\"mod", "el\":\"claude-sonnet-5\"}", "\r\n\r\ndata: [DO", "NE]\r\n\r\n"])
+  const out = await new Response(transformSseStream(stream, (payload) => rewriteSsePayload(payload, "claude-sonnet-5"))).text()
+  assert.equal(out, input)
+
+  const lf = "data: {\"provider\":\"ok\"}\n\ndata: [DONE]\n\n"
+  assert.equal(await transformSseText(lf, (payload) => payload), lf)
+})
+
+test("SSE 模型与 reasoning 改写：保留 CRLF 与空行，[DONE] 原样", async () => {
+  const input = "data: {\"model\":\"Claude Sonnet 5\",\"choices\":[{\"delta\":{\"reasoning_content\":\"想\"}}]}\r\n\r\ndata: [DONE]\r\n\r\n"
+  const out = await transformSseText(input, (payload) => rewriteSsePayload(payload, "claude-sonnet-5"))
+  const [first, blank, done] = out.split("\r\n")
+  assert.equal(blank, "")
+  assert.equal(done, "data: [DONE]")
+  const frame = JSON.parse(first.slice(6))
+  assert.equal(frame.model, "claude-sonnet-5")
+  assert.equal(frame.choices[0].delta.reasoning, "想")
+  assert.ok(out.endsWith("data: [DONE]\r\n\r\n"))
+  assert.equal(out.split("\r\n").length, 5)
+})
+
+test("SSE 多行 data 拼接后改写，未知模型多行原样保留", async () => {
+  const changed = "data: {\"model\":\"Claude Sonnet 5\",\ndata: \"choices\":[{\"delta\":{\"reasoning\":\"x\"}}]}\n\n"
+  const out = await transformSseText(changed, (payload) => rewriteSsePayload(payload, "claude-sonnet-5"))
+  const lines = out.split("\n")
+  assert.equal(lines.length, 5)
+  assert.match(lines[0], /^data: \{.*"model":"claude-sonnet-5".*\}$/)
+  assert.equal(JSON.parse(lines[0].slice(6)).choices[0].delta.reasoning_content, "x")
+  assert.equal(lines[1], "")
+  assert.equal(lines[2], "data: [DONE]")
+  assert.equal(lines[3], "")
+  assert.equal(lines[4], "")
+
+  const unknown = "data: {\"model\":\"other-vendor\",\ndata: \"choices\":[]}\n\n"
+  const kept = await transformSseText(unknown, (payload) => rewriteSsePayload(payload, "claude-sonnet-5"))
+  assert.ok(kept.startsWith(unknown))
+  assert.ok(kept.endsWith("data: [DONE]\n\n"))
+})
+
+test("SSE [DONE] 缺失补齐、已有 [DONE] 后停读、无数据不补", async () => {
+  const noDone = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n"
+  const ensured = await transformSseText(noDone, (payload) => payload)
+  assert.equal(ensured, `${noDone}data: [DONE]\n\n`)
+
+  const crlf = "data: {\"choices\":[]}\r\n\r\n"
+  const ensuredCrlf = await transformSseText(crlf, (payload) => payload)
+  assert.equal(ensuredCrlf, `${crlf}data: [DONE]\r\n\r\n`)
+
+  const withDone = "data: {\"choices\":[]}\n\ndata: [DONE]\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"late\"}}]}\n\n"
+  const stopped = await transformSseText(withDone, (payload) => payload)
+  assert.equal(stopped, "data: {\"choices\":[]}\n\ndata: [DONE]\n\n")
+  assert.equal(stopped.includes("late"), false)
+
+  const doneNoBlank = await transformSseText("data: {\"a\":1}\n\ndata: [DONE]", (payload) => payload)
+  assert.equal(doneNoBlank, "data: {\"a\":1}\n\ndata: [DONE]\n\n")
+
+  assert.equal(await transformSseText("", (payload) => payload), "")
+  assert.equal(await transformSseText(": keep-alive\n\n", (payload) => payload), ": keep-alive\n\n")
+})
+
+test("rewriteResponse 按 content-type 改写 JSON / SSE，其它返回原响应", async () => {
+  const sse = new Response(chunkedStream(["data: {\"model\":\"Claude Sonnet 5\"}\n\n"]), {
+    status: 200,
+    headers: { "content-type": "text/event-stream", "content-length": "99" },
+  })
+  const rewritten = await rewriteResponse(sse, "claude-sonnet-5", { wantsStream: true })
+  assert.equal(rewritten.headers.get("content-length"), null)
+  const text = await rewritten.text()
+  assert.match(text, /"model":"claude-sonnet-5"/)
+  assert.ok(text.endsWith("data: [DONE]\n\n"))
+
+  const json = new Response(JSON.stringify({ model: "Claude Sonnet 5", choices: [] }), { headers: { "content-type": "application/json" } })
+  const rewrittenJson = await rewriteResponse(json, "claude-sonnet-5")
+  assert.equal((await rewrittenJson.json()).model, "claude-sonnet-5")
+
+  const log = new Response("plain", { headers: { "content-type": "text/plain" } })
+  assert.equal(await rewriteResponse(log, "claude-sonnet-5"), log)
+})
+
+test("loader 聊天非流式：等价回声改写、reasoning 双写、未知回显透传", async () => {
+  const loader = await loaderHook()(async () => AUTH)
+  const seenBodies = []
+  const upstream = { model: "Claude Sonnet 5", choices: [{ message: { role: "assistant", content: "ok", reasoning_content: "步骤" } }] }
+  const response = await withFetch(async (url, init) => {
+    seenBodies.push(JSON.parse(String(init.body)))
+    return new Response(JSON.stringify(upstream), { status: 200, headers: { "content-type": "application/json", "content-length": "999" } })
+  }, () => loader.fetch("https://d.design/api/agent/v1/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({ model: "claude-sonnet-5", messages: [{ role: "user", content: "hi" }] }),
+  }))
+  assert.equal(seenBodies[0].model, "claude-sonnet-5")
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get("content-length"), null)
+  const body = await response.json()
+  assert.equal(body.model, "claude-sonnet-5")
+  assert.equal(body.choices[0].message.reasoning, "步骤")
+
+  const loader2 = await loaderHook()(async () => AUTH)
+  const swapped = await withFetch(async () => new Response(JSON.stringify({ model: "other-model-xyz", choices: [] }), { headers: { "content-type": "application/json" } }), () =>
+    loader2.fetch("https://d.design/api/agent/v1/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "claude-sonnet-5", messages: [] }),
+    }))
+  assert.equal((await swapped.json()).model, "other-model-xyz")
+})
+
+test("loader 聊天流式：跨 chunk 改写并补 [DONE]，idle 后仍保留模型与 reasoning", async () => {
+  const loader = await loaderHook()(async () => AUTH)
+  const parts = [
+    "data: {\"model\":\"Claude Sonnet 5\",\"choices\":[{\"delta\":{\"reasoning_content\":\"想\"}}]}\r\n\r\n",
+    "data: {\"model\":\"Claude Sonnet 5\",\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\r\n\r\n",
+  ]
+  const response = await withFetch(async () => new Response(chunkedStream(parts), {
+    status: 200,
+    headers: { "content-type": "text/event-stream; charset=utf-8", "content-length": "123" },
+  }), () => loader.fetch("https://d.design/api/agent/v1/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({ model: "claude-sonnet-5", stream: true, messages: [] }),
+  }))
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get("content-length"), null)
+  const text = await response.text()
+  assert.match(text, /"model":"claude-sonnet-5"/)
+  assert.match(text, /"reasoning":"想"/)
+  assert.match(text, /"reasoning_content":"想"/)
+  assert.ok(text.endsWith("data: [DONE]\r\n\r\n"))
+  assert.equal(text.includes("Claude Sonnet 5"), false)
+})

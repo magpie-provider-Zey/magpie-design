@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync, readdirSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -93,6 +94,73 @@ for (const file of sources) {
     }
   }
 }
+
+// --- round-3 (2026-12-17): engineering scripts, new modules, syntax, docs ---
+
+for (const scriptName of ["test", "check", "doctor"]) {
+  expect(
+    typeof pkg.scripts?.[scriptName] === "string" && pkg.scripts[scriptName].length > 0,
+    `package.json 有 ${scriptName} 脚本`,
+    "工程脚本缺失",
+  )
+}
+for (const requiredEntry of ["NOTICE.md", "docs", "scripts", "src"]) {
+  expect((pkg.files ?? []).includes(requiredEntry), `package.json.files 包含 ${requiredEntry}`, "发布清单缺项")
+}
+
+const requiredSources = [
+  "src/redact.mjs",
+  "src/sse.mjs",
+  "src/echo-model.mjs",
+  "src/http.mjs",
+  "src/gate.mjs",
+  "src/catalog.mjs",
+  "scripts/doctor.mjs",
+  "scripts/probe-live.mjs",
+  "NOTICE.md",
+  "docs/protocol.md",
+  "docs/parity.md",
+]
+for (const relative of requiredSources) {
+  expect(existsSync(join(ROOT, relative)), `存在 ${relative}`, "本轮新增文件缺失")
+}
+
+const testDirFiles = existsSync(join(ROOT, "tests"))
+  ? readdirSync(join(ROOT, "tests")).filter((name) => name.endsWith(".mjs")).map((name) => join(ROOT, "tests", name))
+  : []
+const syntaxFiles = [...new Set([join(ROOT, "index.mjs"), ...sources, join(ROOT, "scripts", "check.mjs"), ...testDirFiles])].filter((file) => existsSync(file))
+const syntaxFailures = syntaxFiles.filter((file) => spawnSync(process.execPath, ["--check", file], { encoding: "utf8" }).status !== 0)
+expect(
+  syntaxFailures.length === 0,
+  `${syntaxFiles.length} 个 mjs 文件 node --check 通过`,
+  `语法失败：${syntaxFailures.map((file) => file.split(/[\\/]/).slice(-1)[0]).join("、")}`,
+)
+
+try {
+  const contextModule = await import(pathToFileURL(join(ROOT, "src", "context.mjs")).href)
+  const kindCounts = contextModule.MODELS.reduce((counts, model) => {
+    counts[model.kind] = (counts[model.kind] ?? 0) + 1
+    return counts
+  }, {})
+  expect(
+    contextModule.MODELS.length === 51 && kindCounts.text === 25 && kindCounts.image === 7 && kindCounts.video === 19,
+    `目录 51 模型（文本 ${kindCounts.text} / 图片 ${kindCounts.image} / 视频 ${kindCounts.video}）`,
+    "模型数量与 README / doctor 不一致",
+  )
+} catch (error) {
+  expect(false, "context.mjs 可导入", String(error?.message ?? error))
+}
+
+const readmeText = readFileSync(join(ROOT, "README.md"), "utf8")
+expect(readmeText.includes("51") && readmeText.includes("magpie-design"), "README 写明 51 模型与包名", "README 未同步")
+expect(existsSync(join(ROOT, "NOTICE.md")) && readFileSync(join(ROOT, "NOTICE.md"), "utf8").includes("NOTICE"), "NOTICE.md 存在且含标题", "NOTICE")
+const probeText = readFileSync(join(ROOT, "scripts", "probe-live.mjs"), "utf8")
+expect(probeText.includes("--confirm") && probeText.includes("3426"), "probe-live 默认不发请求并指向 3426", "探测脚本约束缺失")
+const doctorText = readFileSync(join(ROOT, "scripts", "doctor.mjs"), "utf8")
+expect(!/fetch\s*\(/.test(doctorText) && !doctorText.includes("node:http") && !doctorText.includes("node:https"), "doctor 不联网", "doctor 只做本地自检")
+expect(readFileSync(join(ROOT, "src", "redact.mjs"), "utf8").includes("redactText"), "redact.mjs 导出 redactText", "脱敏模块")
+expect(readFileSync(join(ROOT, "src", "echo-model.mjs"), "utf8").includes("rewriteSseStream"), "echo-model.mjs 导出 rewriteSseStream", "回显修正")
+expect(readFileSync(join(ROOT, "src", "hooks.mjs"), "utf8").includes("X-Magpie-Catalog"), "hooks.mjs 标记目录缓存来源", "目录缓存头")
 
 for (const check of checks) console.log(`${check.ok ? "✓" : "✗"} ${check.label}`)
 console.log(`\n通过 ${checks.filter((c) => c.ok).length} · 失败 ${failures.length}`)

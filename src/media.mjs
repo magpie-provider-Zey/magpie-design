@@ -1,4 +1,5 @@
 import { businessErrorFromPayload, errorFromResponse, isBusinessFailure } from "./errors.mjs"
+import { DEFAULT_REQUEST_TIMEOUT_MS, fetchWithTimeout, readTextWithTimeout, sleep } from "./http.mjs"
 
 export const DESIGN_ORIGIN = "https://d.design"
 export const IMAGE_RATIOS = ["16_9", "4_3", "3_2", "1_1", "2_3", "3_4", "9_16"]
@@ -111,27 +112,29 @@ function normalizeRecord(record, origin) {
   }
 }
 
-export function createMediaClient(credential, { origin = DESIGN_ORIGIN, fetchImpl = globalThis.fetch } = {}) {
+export function createMediaClient(credential, { origin = DESIGN_ORIGIN, fetchImpl = globalThis.fetch, run = (task) => task(), timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS } = {}) {
   const headers = authHeaders(credential)
 
   async function call(path, { method = "GET", body, query, signal } = {}) {
-    const response = await fetchImpl(`${origin}/api${path}${buildQuery(query)}`, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal,
+    return run(async () => {
+      const response = await fetchWithTimeout(`${origin}/api${path}${buildQuery(query)}`, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        ...(signal ? { signal } : {}),
+      }, { timeoutMs, signal, fetchImpl })
+      const text = await readTextWithTimeout(response, { firstPacketTimeoutMs: timeoutMs, idleTimeoutMs: timeoutMs, signal })
+      let payload = null
+      try {
+        payload = text ? JSON.parse(text) : null
+      } catch {
+        if (!response.ok) throw errorFromResponse(response, text, null)
+        throw new DesignApiError(`接口返回非 JSON：${path}`, { status: 502, payload: text.slice(0, 500) })
+      }
+      if (!response.ok) throw errorFromResponse(response, text, payload)
+      if (isBusinessFailure(payload)) throw businessErrorFromPayload(payload, text, response)
+      return payload?.data ?? payload
     })
-    const text = await response.text()
-    let payload = null
-    try {
-      payload = text ? JSON.parse(text) : null
-    } catch {
-      if (!response.ok) throw errorFromResponse(response, text, null)
-      throw new DesignApiError(`接口返回非 JSON：${path}`, { status: 502, payload: text.slice(0, 500) })
-    }
-    if (!response.ok) throw errorFromResponse(response, text, payload)
-    if (isBusinessFailure(payload)) throw businessErrorFromPayload(payload, text, response)
-    return payload?.data ?? payload
   }
 
   async function createImageTask({
@@ -238,7 +241,7 @@ export function createMediaClient(credential, { origin = DESIGN_ORIGIN, fetchImp
         throw new DesignApiError(detail || `任务失败：${publicId}`, { code: "TASK_FAILED", payload: status.raw })
       }
       if (Date.now() - startedAt > timeoutMs) throw new DesignApiError(`任务超时：${publicId}`, { code: "TASK_TIMEOUT", status: 504, payload: status.raw })
-      await new Promise(resolve => setTimeout(resolve, intervalMs))
+      await sleep(intervalMs, signal)
     }
   }
 
