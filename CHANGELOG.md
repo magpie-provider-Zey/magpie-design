@@ -1,5 +1,46 @@
 # CHANGELOG
 
+## 0.3.7-local.20261218b — 2026-12-18（第五轮复核修复：权限/字段兼容、usage 测试、rate 收紧、config 自定义条目、图片显示名、tag 代理对安全）
+
+改了什么：
+- 账号权限判定（`src/catalog.mjs`）：`accountEntitlementsOf` 不再把泛化 `teamName`（如 `设计团队`）判为付费；优先显式布尔、VIP 等级（`vipLevel`/`memberLevel` 等）与 `effectiveMemberName`，有 `effectiveMemberName` 时不再看 `teamName`；布尔字符串大小写兼容。
+- 可用性字段兼容（`src/catalog.mjs`）：`rowIsAvailable` / `rowRequiresPaid` 字段读取大小写稳健，兼容 `enable:false`、`visible:"FALSE"`、`status:"DELETED"`、`hidden:"TRUE"`、`deleted:"true"`、`presentation.visible:"FALSE"`，并补充 `deleted` 等 blocked 状态。
+- `liveOverridesOf` 的 `rate` 只认真实 `usageMultiplier`（顶层或 `presentation.usageMultiplier`），移除 `rate` / `coefficient` / `multiplier` 猜测。
+- `configHook`（`src/hooks.mjs`）：只刷新静态可用模型、只剔除已确认下架的静态模型（`自由灵感模版 (I2I)-image`）；不在静态目录的用户手工自定义条目原样保留，不再静默删除。
+- tag 合并（`src/hooks.mjs`）：优先紧凑形式 `上下文·原tag`（如 `262K·beta`）；超 16 字按代码点截断，代理对（emoji 等）安全不拆半。
+- 图片显示名（`src/context.mjs`）：4 个带 `-image` 的图片显示名追加 ` image`（如 `标准图片模型 (I2I) image`），满足前端 rawId 规则；原显示名保留为 `aliases`。
+- 文档：README 第 122 行改为与实现一致的「始终不列出，账号目录返回也不恢复」；README / `docs/protocol.md` / `docs/parity.md` / NOTICE 同步权限字段、rate、tag、config 自定义条目与图片显示名。
+- 测试：85 → 90 项；新增个人版+设计团队权限、rowIsAvailable 字段变体、rate 只认 usageMultiplier、config 自定义条目保留、图片/文本显示名 rawId 与 raw apiId 检查、usage 字段保留与 SSE 仅 usage 帧（`choices:[]`+`usage`）及 loader 流式 usage 帧；check 126 → 127 项，doctor 33 → 35 项。
+
+怎么验证：
+- `npm test`：90 项通过，0 失败，exit 0。
+- `npm run check`：127 项通过，exit 0；`npm run doctor`：35 项通过，exit 0。
+- 证据档位：单元/mock、静态审查；**实机未验证**。
+
+未验证：
+- 未执行 `magpie plugin off/on`、未重启网关、未同步安装目录；运行中的 3425 是否加载新代码未实机确认。
+- 未发真实上游请求：账号权限/套餐字段（显式布尔、VIP 等级、effectiveMemberName/teamName）与 `usageMultiplier` 的真实返回未重新核对；上游仍返回 PARSE_ERROR，回显、usage 帧与 `usage.jsonl` 的 `served` 未实机确认。
+
+## 0.3.7-local.20261218 — 2026-12-18（第五轮上下文封顶/K tag、账号可用模型过滤、回显统一改写）
+
+改了什么：
+- 上下文归一与 tag（`src/hooks.mjs`）：`magpieContextOf` 把 `>= 1,000,000` 的文本上下文统一写 `limit.context = 1,000,000`（`gemini-3.5-flash` 1048576、`deepseek-v4-flash-0731`/`gpt-5.5-0424-global`/`gpt-6.1-sol` 1050000、`gpt-5.6-terra/luna/sol` 1178000 不再让前端显示 1.0M/1.1M/1.2M）；`src/context.mjs` 原始快照值不改。`< 1,000,000` 保留真实 `limit.context` 并写 `tag = Math.round(context/1000) + "K"`（8 个模型：`991K` ×3、`262K` ×2、`256K` ×2、`200K`）；已有 tag 优先合并为紧凑 `上下文·原tag`，按代码点安全截断到 ≤16 字；1M 模型不写 tag。
+- config 刷新（`src/hooks.mjs`）：`configHook` 用新静态条目刷新旧配置的 `id/apiId/name/limit/tag`，旧公开 id 键归一到公开 id；无新 tag 删除旧 tag，无新 cost/limit 删除旧字段；保留宿主既有 `disabled` 等字段，只剔除已确认下架的静态模型（用户自定义条目保留，见 20261218b）；不再用 `{...models, ...existing.models}` 让旧 `1048576/1050000/1178000` 与旧 tag 压过新值。
+- 账号可用模型过滤（`src/catalog.mjs`、`src/hooks.mjs`）：`provider.models(provider, { auth, signal })` 有登录 Cookie 时并行读取账号文本目录 `GET /api/agent/v1/models`、账号媒体目录 `listIntegrateModel/new` 与 `/api/user/getUser`；按账号目录返回、可见/可用字段（`visible/accessible/enabled/show/hidden/disabled/delisted/status/permission`）、套餐字段（`vipOnly/memberOnly/paidOnly` 等仅套餐判定付费时保留）与图片约束（`imageGenConstraint.extra.whConfig`）过滤；上游真实 `maxContextLength`/`maxOutputLength`/`costInput`+`costOutput`/`usageMultiplier`/`free` 有值时覆盖静态值，无值不猜。已知不可用的 `自由灵感模版 (I2I)-image`（上游 400「模型约束不存在」）从模型表保守剔除，默认静态可用目录 50 个（25 文本 + 6 图片 + 19 视频）。
+- 缓存与回退（`src/hooks.mjs`）：账号目录按 Cookie 的 SHA-256 短哈希缓存，TTL 5 分钟 + single-flight；目录失败/为空/无匹配回退静态可用 50 并标 `Symbol.for("magpie.fellBack") = true` + `Symbol.for("magpie.fellBackWhy")` 原因，回退也计入 TTL 缓存避免频繁打上游；无登录不打上游、不标回退；宿主 abort 不缓存。
+- 回显统一改写（`src/echo-model.mjs`）：聊天补全响应（JSON/SSE）顶层 `model` 无论上游是等价别名、显示名、apiId、未知 raw id、真实换模型值还是缺失 `model`，都改为请求对应的公开 id；无 choices 且无 model 的 HTTP 200 业务错误（如 PARSE_ERROR）不注入 model；reasoning 双写与 SSE 行为不变。
+- 测试（81 → 85 项）：`tests/model-ids.test.mjs` 更新 deepseek-v4-flash-0731 期望 context 为 1000000、kimi-k2.7-code tag `262K`、gemini-3-pro-preview tag `256K`，换模型/未知 raw id 断言改为改写为公开 id；`tests/echo-sse.test.mjs` 更新未知/换模型/缺失 model 断言并加业务错误不注入；`tests/media.test.mjs` 图片数 7→6、断言 `991K` 与自由灵感不列；新增 `tests/catalog-filter.test.mjs` 4 项覆盖 1M 封顶、8 个 K tag、tag 合并 ≤16 字、config 刷新、账号目录过滤与上游字段回填、缓存复用、失败/空/无匹配回退与 `fellBack` 标记。
+- 检查与文档：`scripts/check.mjs` 115→126 项、`scripts/doctor.mjs` 28→33 项（1M 封顶、K tag、tag≤16、50 个可用模型、已知不可用不列、config 刷新、回退标记）；README、`docs/protocol.md`、`docs/parity.md`、`NOTICE.md` 同步。
+
+怎么验证：
+- `node --test "tests/*.test.mjs"`：85 项全部通过，0 失败，exit 0。
+- `node scripts/check.mjs`：126 项全部通过，exit 0；`node scripts/doctor.mjs`：33 项全部通过，exit 0。
+- 证据档位：单元/mock、静态审查；**实机未验证**。
+
+未验证：
+- 未执行 `magpie plugin off/on`、未重启网关、未同步安装目录；运行中的 3425 是否加载新代码未实机确认。
+- 未发真实上游请求：真实 `/api/agent/v1/models` 与 `listIntegrateModel/new` 的账号过滤字段本轮未重新探测，按 2026-12-16 摘要与常见字段兼容解析；上游仍返回 PARSE_ERROR，回显与 `usage.jsonl` 的 `served` 未实机确认。
+
 ## 0.3.7-local.20261217c — 2026-12-17（第四轮回显归一为目录公开 id）
 
 改了什么：

@@ -9,12 +9,12 @@ import { configHook, loaderHook, modelsHook } from "../src/hooks.mjs"
 const AUTH = { access: "a=1", metadata: { cookie: "a=1", csrf: "c=2" } }
 
 const EXPECTED = [
-  { id: "kimi-k2.7-code", name: "Kimi K2.7 Code", apiId: "moonshot/kimi-k2.7-code", legacy: "moonshot/kimi-k2.7-code", context: 262144, output: 46384, vision: true, video: true, cost: { input: 0.15, output: 0.6 } },
-  { id: "minimax-m3", name: "MiniMax-M3", apiId: "MiniMax/MiniMax-M3", legacy: "MiniMax/MiniMax-M3", context: 1000000, output: 524288, vision: true, video: true, cost: { input: 0.15, output: 0.6 } },
-  { id: "claude-sonnet-5-bedrock", name: "Claude Sonnet 5 (Bedrock)", apiId: "bedrock/claude-sonnet-5", legacy: "bedrock/claude-sonnet-5", context: 1000000, output: 64000, vision: true, video: false, cost: { input: 3, output: 15 } },
-  { id: "claude-sonnet-5-vertex", name: "Claude Sonnet 5 (Vertex)", apiId: "vertex/claude-sonnet-5", legacy: "vertex/claude-sonnet-5", context: 1000000, output: 64000, vision: true, video: false, cost: { input: 3, output: 15 } },
-  { id: "deepseek-v4-flash-0731", name: "DeepSeek V4 Flash 0731", apiId: "deepseek-v4-flash-0731", legacy: null, context: 1050000, output: 384000, vision: false, video: false, cost: { input: 0.14, output: 0.28 } },
-  { id: "gemini-3-pro-preview", name: "Gemini 3 Pro Preview", apiId: "gemini-3-pro-preview", legacy: null, context: 256000, output: 65536, vision: true, video: true, cost: { input: 1.25, output: 10 } },
+  { id: "kimi-k2.7-code", name: "Kimi K2.7 Code", apiId: "moonshot/kimi-k2.7-code", legacy: "moonshot/kimi-k2.7-code", rawContext: 262144, context: 262144, output: 46384, tag: "262K", vision: true, video: true, cost: { input: 0.15, output: 0.6 } },
+  { id: "minimax-m3", name: "MiniMax-M3", apiId: "MiniMax/MiniMax-M3", legacy: "MiniMax/MiniMax-M3", rawContext: 1000000, context: 1000000, output: 524288, tag: undefined, vision: true, video: true, cost: { input: 0.15, output: 0.6 } },
+  { id: "claude-sonnet-5-bedrock", name: "Claude Sonnet 5 (Bedrock)", apiId: "bedrock/claude-sonnet-5", legacy: "bedrock/claude-sonnet-5", rawContext: 1000000, context: 1000000, output: 64000, tag: undefined, vision: true, video: false, cost: { input: 3, output: 15 } },
+  { id: "claude-sonnet-5-vertex", name: "Claude Sonnet 5 (Vertex)", apiId: "vertex/claude-sonnet-5", legacy: "vertex/claude-sonnet-5", rawContext: 1000000, context: 1000000, output: 64000, tag: undefined, vision: true, video: false, cost: { input: 3, output: 15 } },
+  { id: "deepseek-v4-flash-0731", name: "DeepSeek V4 Flash 0731", apiId: "deepseek-v4-flash-0731", legacy: null, rawContext: 1050000, context: 1000000, output: 384000, tag: undefined, vision: false, video: false, cost: { input: 0.14, output: 0.28 } },
+  { id: "gemini-3-pro-preview", name: "Gemini 3 Pro Preview", apiId: "gemini-3-pro-preview", legacy: null, rawContext: 256000, context: 256000, output: 65536, tag: "256K", vision: true, video: true, cost: { input: 1.25, output: 10 } },
 ]
 
 function idKeyOf(value) {
@@ -40,7 +40,7 @@ test("公开 id 映射：6 个模型的 id/显示名/apiId 与元数据保持，
     assert.ok(model, `MODELS 包含 ${expected.id}`)
     assert.equal(model.name, expected.name)
     assert.equal(model.apiId, expected.apiId)
-    assert.equal(model.context, expected.context)
+    assert.equal(model.context, expected.rawContext)
     assert.equal(model.output, expected.output)
     assert.equal(model.reasoning, true)
     assert.equal(model.tools, true)
@@ -58,6 +58,7 @@ test("公开 id 映射：6 个模型的 id/显示名/apiId 与元数据保持，
     assert.equal(entry.api.id, expected.apiId)
     assert.equal(entry.limit.context, expected.context)
     assert.equal(entry.limit.output, expected.output)
+    assert.equal(entry.tag, expected.tag)
     assert.equal(entry.capabilities.reasoning, true)
     assert.equal(entry.capabilities.toolcall, true)
     assert.equal(entry.capabilities.input.image, expected.vision)
@@ -73,14 +74,22 @@ test("公开 id 映射：6 个模型的 id/显示名/apiId 与元数据保持，
   }
 })
 
-test("前端 rawId/tell 规则：文本显示名含 id 字母数字，全目录显示名唯一", () => {
+test("前端 rawId/tell 规则：文本与图片显示名含 id 字母数字、不露 raw apiId，全目录显示名唯一", () => {
   const text = MODELS.filter((model) => model.kind === "text")
-  for (const model of text) {
+  const images = MODELS.filter((model) => model.kind === "image")
+  for (const model of MODELS) {
     assert.ok(idKeyOf(model.name).includes(idKeyOf(model.id)), `${model.id} 显示名应含 id 字母数字`)
+    if (idKeyOf(model.apiId) !== idKeyOf(model.id)) {
+      assert.equal(idKeyOf(model.name).includes(idKeyOf(model.apiId)), false, `${model.id} 显示名不应露出 raw apiId`)
+    }
+  }
+  for (const model of images) {
+    assert.ok(idKeyOf(model.name).includes(idKeyOf(model.id)), `${model.id} 图片显示名应含 id 字母数字`)
   }
   const names = MODELS.map((model) => model.name || model.id)
   assert.equal(new Set(names).size, names.length, "同渠道模型显示名不得重复")
   assert.equal(text.length, 25)
+  assert.equal(images.length, 7)
 })
 
 test("apiId 映射与回声别名：新公开 id、旧公开 id 与显示名都归一到上游真实 id", () => {
@@ -174,29 +183,32 @@ test("loader 聊天：gateway 传 apiId 作为 body.model 时，上游收到 api
   }
 })
 
-test("loader 聊天：apiId 输入下真实换模型不被伪装成公开 id", async () => {
-  const loader = await loaderHook()(async () => AUTH)
-  const response = await withFetch(async () => new Response(JSON.stringify({ model: "claude-sonnet-4-6", choices: [] }), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  }), () => loader.fetch("https://d.design/api/agent/v1/chat/completions", {
-    method: "POST",
-    body: JSON.stringify({ model: "moonshot/kimi-k2.7-code", messages: [] }),
-  }))
-  assert.equal((await response.json()).model, "claude-sonnet-4-6")
-
-  const loaderSse = await loaderHook()(async () => AUTH)
-  const swapped = "data: {\"model\":\"deepseek-v4-pro\",\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\ndata: [DONE]\n\n"
-  const sseResponse = await withFetch(async () => new Response(swapped, { status: 200, headers: { "content-type": "text/event-stream" } }), () =>
-    loaderSse.fetch("https://d.design/api/agent/v1/chat/completions", {
+test("loader 聊天：apiId 输入下未知 raw id 与换模型值都改写为请求公开 id，不泄漏上游 raw id", async () => {
+  for (const upstreamModel of ["claude-sonnet-4-6", "vendor/raw-model-v9", "Some Unknown Model"]) {
+    const loader = await loaderHook()(async () => AUTH)
+    const response = await withFetch(async () => new Response(JSON.stringify({ model: upstreamModel, choices: [] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }), () => loader.fetch("https://d.design/api/agent/v1/chat/completions", {
       method: "POST",
-      body: JSON.stringify({ model: "moonshot/kimi-k2.7-code", stream: true, messages: [] }),
+      body: JSON.stringify({ model: "moonshot/kimi-k2.7-code", messages: [] }),
     }))
-  const text = await sseResponse.text()
-  assert.equal(JSON.parse(text.split("\n")[0].slice(6)).model, "deepseek-v4-pro")
+    assert.equal((await response.json()).model, "kimi-k2.7-code", `非流式 ${upstreamModel} -> 公开 id`)
+
+    const loaderSse = await loaderHook()(async () => AUTH)
+    const swapped = `data: {"model":"${upstreamModel}","choices":[{"delta":{"content":"x"}}]}\n\ndata: [DONE]\n\n`
+    const sseResponse = await withFetch(async () => new Response(swapped, { status: 200, headers: { "content-type": "text/event-stream" } }), () =>
+      loaderSse.fetch("https://d.design/api/agent/v1/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({ model: "moonshot/kimi-k2.7-code", stream: true, messages: [] }),
+      }))
+    const text = await sseResponse.text()
+    assert.equal(JSON.parse(text.split("\n")[0].slice(6)).model, "kimi-k2.7-code", `流式 ${upstreamModel} -> 公开 id`)
+    assert.equal(text.includes(upstreamModel), false, `流式响应不再泄漏 ${upstreamModel}`)
+  }
 })
 
-test("echo 辅助：requestedModel 为 apiId/旧别名/显示名时目标均为公开 id，未知模型不归一", () => {
+test("echo 辅助：requestedModel 为 apiId/旧别名/显示名时目标均为公开 id，未知/换模型值改写为请求公开 id", () => {
   assert.equal(publicModelIdOf("moonshot/kimi-k2.7-code"), "kimi-k2.7-code")
   assert.equal(publicModelIdOf("kimi-k2.7-code"), "kimi-k2.7-code")
   assert.equal(publicModelIdOf("Kimi K2.7 Code"), "kimi-k2.7-code")
@@ -206,14 +218,15 @@ test("echo 辅助：requestedModel 为 apiId/旧别名/显示名时目标均为�
   assert.equal(publicModelIdOf("unknown-model-x"), "unknown-model-x")
   assert.equal(publicModelIdOf(""), "")
 
-  // 直接调 rewrite*：requestedModel 传 apiId，回声 apiId/显示名 -> 公开 id
+  // 直接调 rewrite*：requestedModel 传 apiId，上游回声 apiId/显示名/未知值/另一模型 -> 公开 id
   const json = rewriteJsonText(JSON.stringify({ model: "moonshot/kimi-k2.7-code", choices: [] }), "moonshot/kimi-k2.7-code")
   assert.equal(JSON.parse(json).model, "kimi-k2.7-code")
   const sse = rewriteSsePayload(JSON.stringify({ model: "Kimi K2.7 Code", choices: [] }), "moonshot/kimi-k2.7-code")
   assert.equal(JSON.parse(sse).model, "kimi-k2.7-code")
-  // 不同模型与未知值原样
   const other = JSON.stringify({ model: "kimi-k2.6", choices: [] })
-  assert.equal(rewriteJsonText(other, "moonshot/kimi-k2.7-code"), other)
+  assert.equal(JSON.parse(rewriteJsonText(other, "moonshot/kimi-k2.7-code")).model, "kimi-k2.7-code")
   const unknown = JSON.stringify({ model: "mystery-v9", choices: [] })
-  assert.equal(rewriteSsePayload(unknown, "moonshot/kimi-k2.7-code"), unknown)
+  assert.equal(JSON.parse(rewriteSsePayload(unknown, "moonshot/kimi-k2.7-code")).model, "kimi-k2.7-code")
+  const missing = JSON.stringify({ choices: [] })
+  assert.equal(JSON.parse(rewriteJsonText(missing, "kimi-k2.7-code")).model, "kimi-k2.7-code")
 })

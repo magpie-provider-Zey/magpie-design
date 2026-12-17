@@ -1,5 +1,5 @@
 import { businessErrorFromPayload, errorFromResponse, isBusinessFailure } from "./errors.mjs"
-import { DEFAULT_REQUEST_TIMEOUT_MS, fetchWithTimeout, readTextWithTimeout, sleep } from "./http.mjs"
+import { DEFAULT_REQUEST_TIMEOUT_MS, abortError, fetchWithTimeout, readTextWithTimeout, sleep } from "./http.mjs"
 
 export const DESIGN_ORIGIN = "https://d.design"
 export const IMAGE_RATIOS = ["16_9", "4_3", "3_2", "1_1", "2_3", "3_4", "9_16"]
@@ -112,18 +112,37 @@ function normalizeRecord(record, origin) {
   }
 }
 
-export function createMediaClient(credential, { origin = DESIGN_ORIGIN, fetchImpl = globalThis.fetch, run = (task) => task(), timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS } = {}) {
+function combineSignals(...signals) {
+  const list = signals.filter(Boolean)
+  if (list.length === 0) return undefined
+  if (list.length === 1) return list[0]
+  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.any === "function") return AbortSignal.any(list)
+  const controller = new AbortController()
+  for (const signal of list) {
+    if (signal.aborted) {
+      controller.abort(signal.reason)
+      break
+    }
+    signal.addEventListener("abort", () => controller.abort(signal.reason), { once: true })
+  }
+  return controller.signal
+}
+
+export function createMediaClient(credential, { origin = DESIGN_ORIGIN, fetchImpl = globalThis.fetch, run = (task) => task(), timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, signal: clientSignal } = {}) {
   const headers = authHeaders(credential)
 
   async function call(path, { method = "GET", body, query, signal } = {}) {
+    const effectiveSignal = combineSignals(clientSignal, signal)
+    if (effectiveSignal?.aborted) throw effectiveSignal.reason ?? abortError()
     return run(async () => {
+      if (effectiveSignal?.aborted) throw effectiveSignal.reason ?? abortError()
       const response = await fetchWithTimeout(`${origin}/api${path}${buildQuery(query)}`, {
         method,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
-        ...(signal ? { signal } : {}),
-      }, { timeoutMs, signal, fetchImpl })
-      const text = await readTextWithTimeout(response, { firstPacketTimeoutMs: timeoutMs, idleTimeoutMs: timeoutMs, signal })
+        ...(effectiveSignal ? { signal: effectiveSignal } : {}),
+      }, { timeoutMs, signal: effectiveSignal, fetchImpl })
+      const text = await readTextWithTimeout(response, { firstPacketTimeoutMs: timeoutMs, idleTimeoutMs: timeoutMs, signal: effectiveSignal })
       let payload = null
       try {
         payload = text ? JSON.parse(text) : null
@@ -245,8 +264,8 @@ export function createMediaClient(credential, { origin = DESIGN_ORIGIN, fetchImp
     }
   }
 
-  async function listIntegrateModels({ genType = "", pageNo = 1, pageSize = 100 } = {}) {
-    return call("/v1/aigc/model/listIntegrateModel/new", { method: "POST", body: { genType, pageNo, pageSize } })
+  async function listIntegrateModels({ genType = "", pageNo = 1, pageSize = 100 } = {}, { signal } = {}) {
+    return call("/v1/aigc/model/listIntegrateModel/new", { method: "POST", body: { genType, pageNo, pageSize }, signal })
   }
 
   async function findModel(publicId, options) {

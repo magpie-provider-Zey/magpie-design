@@ -93,15 +93,35 @@ if (plugin) {
     else if (entry.capabilities?.output?.video) byKind.video += 1
     else byKind.text += 1
   }
-  check(entries.length === 51, `模型总数 ${entries.length}（期望 51）`, "25 文本 + 7 图片 + 19 视频")
-  check(byKind.text === 25 && byKind.image === 7 && byKind.video === 19, `分类 文本 ${byKind.text} / 图片 ${byKind.image} / 视频 ${byKind.video}`, "期望 25 / 7 / 19")
+  check(entries.length === 50, `模型总数 ${entries.length}（期望 50）`, "25 文本 + 6 图片 + 19 视频（已剔除已知不可用项）")
+  check(byKind.text === 25 && byKind.image === 6 && byKind.video === 19, `分类 文本 ${byKind.text} / 图片 ${byKind.image} / 视频 ${byKind.video}`, "期望 25 / 6 / 19")
   check(new Set(entries.map(([, entry]) => entry.id)).size === entries.length, "模型 id 唯一", "重复 id")
   check(entries.filter(([, entry]) => entry.capabilities?.output?.image).every(([id]) => /image/iu.test(id)), "图片模型 id 均含 image", "宿主供图判据")
   check(entries.filter(([, entry]) => entry.capabilities?.output?.video).every(([, entry]) => entry.capabilities.input.image === true), "视频模型均声明 input.image", "I2V/V2V 首帧输入")
   check(entries.filter(([, entry]) => entry.capabilities?.output?.text).every(([, entry]) => entry.limit?.context > 0 && entry.limit?.output > 0), "文本模型 limit 齐全", "context/output")
+  check(entries.find(([id]) => id === "自由灵感模版 (I2I)-image") === undefined, "已知不可用的自由灵感模版不列在模型表", "上游 400 模型约束不存在")
   const idKeyOf = (value) => String(value ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "")
   const textEntries = entries.filter(([, entry]) => entry.capabilities?.output?.text)
-  check(textEntries.every(([, entry]) => entry.name && idKeyOf(entry.name).includes(idKeyOf(entry.id))), "文本模型显示名包含模型 id 字母数字（rawId 规则）", "显示名需含 id 字母数字")
+  check(textEntries.every(([, entry]) => entry.limit.context < 1_000_000 || entry.limit.context === 1_000_000), "文本模型 >=1M 上下文统一 1,000,000", "前端 ctxShort 才会显示 1M")
+  check(
+    textEntries.every(([, entry]) => {
+      const context = entry.limit?.context ?? 0
+      if (context >= 1_000_000) return entry.tag === undefined
+      return entry.tag === `${Math.round(context / 1000)}K`
+    }),
+    "文本模型 <1M 写 K tag，1M 不写 tag",
+    "tag 需与 context 一致",
+  )
+  check(entries.every(([, entry]) => entry.tag === undefined || String(entry.tag).length <= 16), "模型 tag ≤16 字", "宿主 tag 长度上限")
+  check(entries.every(([, entry]) => entry.name && idKeyOf(entry.name).includes(idKeyOf(entry.id))), "全部模型（含图片）显示名包含模型 id 字母数字（rawId 规则）", "显示名需含 id 字母数字")
+  check(
+    entries.every(([, entry]) => {
+      const apiKey = idKeyOf(entry.apiId)
+      return !apiKey || apiKey === idKeyOf(entry.id) || !idKeyOf(entry.name).includes(apiKey)
+    }),
+    "模型显示名不包含上游 raw apiId（rawId 规则）",
+    "显示名不要露出 raw id",
+  )
   const displayNames = entries.map(([, entry]) => entry.name || entry.id)
   check(new Set(displayNames).size === displayNames.length, "模型显示名互不重复（tell 规则）", "同渠道重名会露出原始 id 小字")
   const legacyIds = ["moonshot/kimi-k2.7-code", "MiniMax/MiniMax-M3", "bedrock/claude-sonnet-5", "vertex/claude-sonnet-5"]
@@ -115,6 +135,14 @@ if (plugin) {
     "gemini-3-pro-preview": "gemini-3-pro-preview",
   }
   check(Object.entries(expectedApiIds).every(([id, apiId]) => entries.find(([key]) => key === id)?.[1]?.apiId === apiId), "6 个清理模型公开 id 映射上游 apiId", "id/apiId 映射")
+  const cfg = {}
+  if (typeof plugin.config === "function") await plugin.config(cfg)
+  const configured = cfg.provider?.ddesign?.models ?? {}
+  check(configured["gemini-3.5-flash"]?.limit?.context === 1_000_000 && configured["kimi-k2.7-code"]?.tag === "262K", "config 钩子同步 1M 封顶与 K tag", "config 旧值不得压过新值")
+  const customCfg = { provider: { ddesign: { models: { "my-custom-model": { id: "my-custom-model", name: "My Custom" }, "自由灵感模版 (I2I)-image": { id: "自由灵感模版 (I2I)-image" } } } } }
+  if (typeof plugin.config === "function") await plugin.config(customCfg)
+  const customModels = customCfg.provider?.ddesign?.models ?? {}
+  check(customModels["my-custom-model"]?.name === "My Custom" && customModels["自由灵感模版 (I2I)-image"] === undefined, "config 钩子保留用户自定义条目并剔除已确认下架的静态模型", "不要误删用户自定义条目")
 }
 
 console.log("")

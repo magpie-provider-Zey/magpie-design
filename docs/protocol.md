@@ -1,13 +1,17 @@
 # 堆友Agent 协议与模型目录
 
-来源：2026-12-16 真实账号读取 `GET https://d.design/api/agent/v1/models`（25 条文本模型）与 `POST https://d.design/api/agent/v1/aigc/model/listIntegrateModel/new`（I2I 7 条、V2V 15 条、I2V 19 条，按 publicId 去重为 26 个媒体模型）。响应只存字段摘要，不存凭据。2026-12-17 第三轮本地打磨后，补充响应修正、错误分类、超时重试、并发闸门、目录缓存与选项说明。
+来源：2026-12-16 真实账号读取 `GET https://d.design/api/agent/v1/models`（25 条文本模型）与 `POST https://d.design/api/agent/v1/aigc/model/listIntegrateModel/new`（I2I 7 条、V2V 15 条、I2V 19 条，按 publicId 去重为 26 个媒体模型）。响应只存字段摘要，不存凭据。2026-12-17 第三轮本地打磨后，补充响应修正、错误分类、超时重试、并发闸门、目录缓存与选项说明。2026-12-18 第五轮：1M 上下文封顶与 K tag、账号可用模型目录过滤、回显统一改写为请求公开 id。
 
 ## 模型目录
 
-- 文本 25 条：对外公开 id 为干净 slug（与显示名一一对应，显示名字母数字包含 id 字母数字，避免宿主前端 rawId/tell 露出原始 id 小字）：`kimi-k2.7-code`（Kimi K2.7 Code，apiId `moonshot/kimi-k2.7-code`）、`minimax-m3`（MiniMax-M3，apiId `MiniMax/MiniMax-M3`）、`claude-sonnet-5-bedrock`（Claude Sonnet 5 (Bedrock)，apiId `bedrock/claude-sonnet-5`）、`claude-sonnet-5-vertex`（Claude Sonnet 5 (Vertex)，apiId `vertex/claude-sonnet-5`）、`deepseek-v4-flash-0731`（DeepSeek V4 Flash 0731）、`gemini-3-pro-preview`（Gemini 3 Pro Preview）与其余 19 条；`apiId` / `api.id` 保留上游真实 `value`（如 `claude-sonnet-5`、`gpt-6.1-sol`），`limit.context = maxContextLength`，`limit.output = maxOutputLength`；`capabilities.toolcall = toolCall`，`reasoning`，`input.image/video` 按 `inputModalities`（`multimodal` 作并集）；`capabilities.temperature = supportsTemperature`；有 `costInput`/`costOutput` 时写 `cost: { input, output }`（每百万 token USD），不再把 `costInput` 冒充 `rate`。
-- 图片 7 条（I2I）：`api.id` = 上游 `publicId`；键 = 上游 `name` + ` (I2I)`，其中 4 个不含 `image` 的键追加 `-image`（宿主供图判据要求 id 含 `image`）；`capabilities.output = { image: true, text: false }`；`limit` 省略。
+- 文本 25 条：对外公开 id 为干净 slug（与显示名一一对应，显示名字母数字包含 id 字母数字，避免宿主前端 rawId/tell 露出原始 id 小字）：`kimi-k2.7-code`（Kimi K2.7 Code，apiId `moonshot/kimi-k2.7-code`）、`minimax-m3`（MiniMax-M3，apiId `MiniMax/MiniMax-M3`）、`claude-sonnet-5-bedrock`（Claude Sonnet 5 (Bedrock)，apiId `bedrock/claude-sonnet-5`）、`claude-sonnet-5-vertex`（Claude Sonnet 5 (Vertex)，apiId `vertex/claude-sonnet-5`）、`deepseek-v4-flash-0731`（DeepSeek V4 Flash 0731）、`gemini-3-pro-preview`（Gemini 3 Pro Preview）与其余 19 条；`apiId` / `api.id` 保留上游真实 `value`（如 `claude-sonnet-5`、`gpt-6.1-sol`）；`limit.context` 取上游 `maxContextLength`，`limit.output` 取 `maxOutputLength`；`capabilities.toolcall = toolCall`，`reasoning`，`input.image/video` 按 `inputModalities`（`multimodal` 作并集）；`capabilities.temperature = supportsTemperature`；有 `costInput`/`costOutput` 时写 `cost: { input, output }`（每百万 token USD），不再把 `costInput` 冒充 `rate`。
+- **上下文与 tag 归一**：`src/context.mjs` 保留原始快照上下文（含 1048576 / 1050000 / 1178000 等）。生成模型条目时：真实上下文 `>= 1,000,000` 统一写 `limit.context = 1,000,000` 且不写上下文 `tag`（前端 `ctxShort` 只有整 1M 才显示 `1M`，否则 1048576 会显示 `1.0M`）；若已有非上下文 tag，先循环剥离所有旧上下文片段（`1M` / `256K` / `上下文` 等，如 `1M+beta` → `beta`、`1M+256K·beta` → `beta`）再保留原 tag（纯上下文 tag 如 `1M` / `1M+256K` 清空）；`< 1,000,000` 保留真实 `limit.context` 并写 `tag = Math.round(context/1000) + "K"`（`qwen3.8-flash` / `qwen3.8-max` / `qwen4-max` 990998→`991K`，`kimi-k2.7-code` / `qwen3.6-plus` 262144→`262K`，`kimi-k2.6` / `gemini-3-pro-preview` 256000→`256K`，`claude_sonnet4_5` 200000→`200K`）。若模型已有 tag，循环剥离其中所有旧上下文 token（含 `256K`、`上下文·229K` 等）后，合并为紧凑形式 `上下文·原tag`（如 `256K·beta` → `262K·beta`），不重复残留；按代码点安全截断到 ≤16 字（不拆代理对）。
+- 图片 7 条（I2I）：`api.id` = 上游 `publicId`；键 = 上游 `name` + ` (I2I)`，其中 4 个不含 `image` 的键追加 `-image`（宿主供图判据要求 id 含 `image`）；带 `-image` 的显示名追加 ` image`（如 `标准图片模型 (I2I) image`）以满足前端 rawId 规则，原显示名保留为别名；`capabilities.output = { image: true, text: false }`；`limit` 省略。`自由灵感模版 (I2I)-image`（`zi_you_ling_gan`）作为已知不可用项始终不列出（上游文本生图 400「模型约束不存在」；账号目录返回也不恢复，除非移除排除规则），默认静态目录为 50 个模型（25 文本 + 6 图片 + 19 视频）。
 - 视频 19 条：按 `publicId` 合并 V2V/I2V 重复行（原 34 行 -> 19 个模型）；键/显示名 = 上游 `name`；`capabilities.output = { video: true, text: false }`，`input.image` 全部为 true（I2V 首帧或 V2V 参考图），`input.video` 按 V2V `refUploadConfig.supportedTypes` 含 `VIDEO` 置 true（15 个）；`limit` 省略。
 - 旧键兼容：`src/catalog.mjs` 的 `apiIdOf` / `catalogModelOf` 同时接受公开 id、显示名、`apiId`、`aliases`（旧公开 id，如 `moonshot/kimi-k2.7-code`、`MiniMax/MiniMax-M3`、`bedrock/claude-sonnet-5`、`vertex/claude-sonnet-5`）、带 ` (V2V)/(I2V)/(I2I)` 的旧键与 `-image` 后缀，映射回 `apiId`（`::` 前缀按上游旧格式切分后继续映射）。
+- **账号可用模型过滤（`provider.models(provider, { auth, signal })`）**：有登录 Cookie 时并行读取账号文本目录 `GET /api/agent/v1/models`、账号媒体目录 `POST /api/v1/aigc/model/listIntegrateModel/new` 与 `/api/user/getUser`（套餐名/会员字段）。文本按 `value/id/model/apiId/name`（含归一化 idKey）匹配静态目录；媒体按 `publicId` 匹配；只保留账号目录返回且未被 `visible:false` / `enable:false` / `accessible:false` / `enabled:false` / `show:false` / `hidden:true` / `disabled:true` / `delisted:true` / `deleted:true` / `status:DELETED|delisted|disabled|hidden|unavailable|已下架...` / `permission:denied` 等字段剔除的条目（布尔/字段值大小写兼容，含 `"FALSE"` / `"TRUE"`；`status` / `state` / `permission` / `access` / `accessStatus` 同时检查顶层与 `presentation` 嵌套对象）；`vipOnly` / `memberOnly` / `paidOnly` 等只在账号套餐判定为付费时保留（优先显式布尔、VIP 等级与 `effectiveMemberName`；有 `effectiveMemberName` 时不用 `teamName`，泛化团队名如 `设计团队` 不判付费）；图片条目还要求 `modelConstraints` 里存在 `imageGenConstraint.extra.whConfig`（否则无法解析尺寸，上游报「模型约束不存在」）。上游行有真实 `maxContextLength` / `maxOutputLength` / `costInput`+`costOutput` / `usageMultiplier` / `free` 时覆盖静态值；`rate` 只认真实 `usageMultiplier`（顶层或 `presentation.usageMultiplier`），不接受 `rate` / `coefficient` / `multiplier` 猜测；上下文仍按 1M 封顶与 K tag 规则输出；无值不猜。
+- **缓存、回退与标记**：账号目录结果按 Cookie 的 SHA-256 短哈希为键缓存（TTL 5 分钟 `DDESIGN_CATALOG_TTL_MS`、single-flight，复用 `createCatalogCache`）。任一目录读取失败/返回空/与静态目录无匹配时，对应种类回退静态可用目录；最终条目为空时回退静态可用目录（50 个），返回对象带 `Symbol.for("magpie.fellBack") = true` 与 `Symbol.for("magpie.fellBackWhy")` 原因字符串；无登录时不请求上游、返回静态目录且不标回退。宿主 abort signal 传到文本目录与 `listIntegrateModels` / `createMediaClient` / `call`，abort 时挂起的媒体目录请求立即中止并回退静态目录（不等 30 秒请求超时）；宿主 abort signal 触发的失败不缓存。
+- **config 钩子**：用新静态条目刷新 `cfg.provider.ddesign.models` 的 `id/apiId/name/limit/tag`（旧公开 id 键归一到公开 id；旧 `limit` 与旧上下文 tag 不会压过新值，1M 模型保留已有非上下文 tag；无新 tag 时删除旧 tag；无 cost/limit 时删除旧字段；保留宿主既有 `disabled` 等字段；只剔除已确认下架的静态模型如 `自由灵感模版 (I2I)-image`，用户手工添加且不在静态目录的自定义条目原样保留）。
 - 成本点（堆豆，2026-12-16 目录 `pointRule`）：图片 10 / 25 / 60；视频 14–90（最便宜 HappyWan I2V 14）。本插件不把堆豆写进 `cost`（宿主 cost 是 USD/百万 token）。
 
 ## 端点
@@ -23,9 +27,7 @@
 
 ## 聊天响应修正（`src/echo-model.mjs` + `src/sse.mjs`）
 
-- **model 回显**：仅当上游 `model` 与请求模型**等价**时（目录公开 id、显示名、apiId、`aliases` 旧公开 id；忽略大小写）归一为目录**公开 id**；
-  请求 `body.model` 是 `api.id`（gateway 传 apiId）时同样归一为公开 id（如 `moonshot/kimi-k2.7-code` → `kimi-k2.7-code`），
-  未知值、缺失值或另一个模型名一律透传，不掩盖真实换模型。
+- **model 回显**：聊天补全响应（流式/非流式）的顶层 `model` 统一改写为请求模型对应的**公开 id**（`publicModelIdOf` 归一：公开 id、显示名、`apiId`、旧公开别名、未知 raw id、真实换模型值、缺失 `model` 的聊天帧都写公开 id；无 choices 且无 model 的 HTTP 200 业务错误不注入 model）；请求 `body.model` 是 `api.id`（gateway 传 apiId）时同样写公开 id（如 `moonshot/kimi-k2.7-code` → `kimi-k2.7-code`），上游 raw id 不再透传给宿主，`served` 与请求一致。`usage` 字段不改动（含 SSE 仅 usage 帧 `choices:[]` + `usage`）。
 - **reasoning 双写**：`choices[].message`、`choices[].delta` 与根对象的 `reasoning_content` ↔ `reasoning` 互为副本；
   两边都有不同值时保持原文不动。
 - **SSE**：逐行解析、跨 chunk 缓冲，原样保留 LF / CRLF 与空行；连续 `data:` 行按 SSE 规范以 `\n` 拼接后再解析 JSON
@@ -74,6 +76,7 @@
 - 目录获取失败且静态 51 模型目录里有该媒体模型：用静态条目兜底但**显式标 stale**（`static-stale`），图片不传约束模型、
   按请求 `size` 或默认 1024×1024 发送；目录成功但模型缺失而静态目录有时标 `static-unconfirmed`；都缺失标 `catalog-miss` / `catalog-unavailable`。
 - 上游目录返回的模型若带 `whConfig` 约束，仍按原有逻辑归一 ratio/clarity 与尺寸。
+- `provider.models` 的账号文本/媒体目录缓存也走 `createCatalogCache`（key 为 Cookie 哈希，TTL 5 分钟）；失败/空/无匹配回退静态可用目录（50 个）并带 `magpie.fellBack` / `magpie.fellBackWhy`，回退结果也缓存以避免每次反射打上游。
 
 ## 签到与账号导出
 
@@ -89,14 +92,14 @@
 ## 真实账号实测（2026-12-16，ddesign / 拾趣的思维链头脑豆，初始 464 堆豆）
 
 - 聊天工具（`qwen3.8-flash`，`get_weather(city)`）：非流式 200，`finish_reason: tool_calls`，参数 `{"city": "上海"}`；带 `role:"tool"` 结果回传第二轮 200，`finish_reason: stop`，回答「上海当前温度 23°C」；流式请求出现 `delta.tool_calls` 分片与 `finish_reason: tool_calls`。
-- 图片：`万相2.7-image (I2I)` 经 `/v1/images/generations`（size 1024x1024）200，约 14s，返回 `data[0].url`，扣 10 堆豆（464 → 454）；`自由灵感模版 (I2I)-image` 上游 400「模型约束不存在」（原样透传，未屏蔽）。
+- 图片：`万相2.7-image (I2I)` 经 `/v1/images/generations`（size 1024x1024）200，约 14s，返回 `data[0].url`，扣 10 堆豆（464 → 454）；`自由灵感模版 (I2I)-image` 上游 400「模型约束不存在」（原样透传，未屏蔽；2026-12-18 已从模型表保守剔除）。
 - 视频：`HappyWan` 经 `POST /v1/videos` 返回 200 `{id:"1mPL1ASJ5q", object:"video", status:"queued", progress:0}`；轮询 `GET /v1/videos/1mPL1ASJ5q` 先返回 `in_progress`，约 4 分钟后返回 `completed` / `progress:100`；`GET /v1/videos/1mPL1ASJ5q/content` 返回 200 `video/mp4`、2,418,310 字节（MP4 `ftyp` 头），积分保持 444（该任务 `costPoint=0`、`isVipTrial=true`）。
 - 余额：`auth.usage` 返回 `{name:"堆豆", balance:464, balanceText:"464"}`。
 
 ## 未验证 / 已知问题
 
-- 2026-12-17 第三轮改动只在本机单测/mock 与临时副本补丁重放上验证；未重载插件、未发真实上游请求（真实 429/403 文案、SSE 行为、
-  目录接口失败形态、sign-in 头在宿主的作用均未复测）。
+- 2026-12-18 第五轮及后续定点修复改动只在本机单测/mock 上验证（91 项测试 + 127 项 check + 35 项 doctor 全过）；未重载插件、未发真实上游请求。
+  真实 `/api/agent/v1/models` 响应字段名本轮未用真实账号重新核对，按 2026-12-16 摘要与常见字段兼容解析；结构不符时回退静态目录并标 `magpie.fellBack`。账号权限/套餐字段（显式布尔、VIP 等级、effectiveMemberName/teamName）与 `usageMultiplier` 字段也未能实机核对。
 - 视频参考图/参考视频、图片编辑未实现；其它视频模型未逐一提交（仅实测 `HappyWan` T2V）。
-- `自由灵感模版 (I2I)` 文本生图上游 400；如上游提供模板参数可再接入。
-- 宿主并发上限、上游真实换模型回显值未实测，回显规则按目录等价集合保守处理。
+- `自由灵感模版 (I2I)-image` 已从模型表始终剔除（上游文本生图 400「模型约束不存在」；账号目录返回也不恢复，如上游提供模板参数需改代码再接入）。
+- 宿主并发上限、上游真实换模型/raw id 回显值未实测；回显规则已改为聊天补全响应无条件写回请求公开 id（mock 覆盖）。

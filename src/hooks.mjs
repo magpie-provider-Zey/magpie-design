@@ -3,7 +3,24 @@ import { credentialHash, readCredential } from "./credential.mjs"
 import { browserLogin } from "./browser-login.mjs"
 import { createImageTask, createVideoTask, getTaskStatus, listIntegrateModels, waitForTask } from "./media.mjs"
 import { balanceTextOf, isPayloadObject, normalizeAmount, payloadSnippet, quotaWindowsOf } from "./quota.mjs"
-import { apiIdOf, createCatalogCache, publicModelIdOf, staticMediaModelOf } from "./catalog.mjs"
+import {
+  MODEL_TAG_MAX,
+  ONE_MILLION,
+  accountEntitlementsOf,
+  apiIdOf,
+  catalogModelOf,
+  catalogRowsOf,
+  createCatalogCache,
+  isKnownUnavailableModel,
+  liveOverridesOf,
+  matchCatalogModel,
+  mediaRowsOf,
+  publicModelIdOf,
+  rowHasImageConstraints,
+  rowIsAvailable,
+  selectableModels,
+  staticMediaModelOf,
+} from "./catalog.mjs"
 import { rewriteJsonText, rewriteSseStream } from "./echo-model.mjs"
 import { createRequestGate } from "./gate.mjs"
 import {
@@ -91,7 +108,76 @@ function capabilitiesOf(model) {
   }
 }
 
+export function magpieContextOf(raw) {
+  const value = Number(raw)
+  if (!Number.isFinite(value) || value <= 0) return 0
+  return value >= ONE_MILLION ? ONE_MILLION : Math.trunc(value)
+}
+
+export function contextTagOf(raw) {
+  const value = Number(raw)
+  if (!Number.isFinite(value) || value <= 0 || value >= ONE_MILLION) return ""
+  const thousands = Math.round(value / 1_000)
+  return thousands > 0 ? `${thousands}K` : ""
+}
+
+function clipTag(value, max = MODEL_TAG_MAX) {
+  const text = String(value ?? "").trim()
+  if (text.length <= max) return text
+  const limit = Math.max(0, max - 1)
+  let out = ""
+  for (const char of text) {
+    if (out.length + char.length > limit) break
+    out += char
+  }
+  return `${out}…`
+}
+
+const CONTEXT_TOKEN_SOURCE = String.raw`(?:上下文(?:长度|窗口)?|(?:上下文(?:长度|窗口)?\s*)?\d+(?:\.\d+)?\s*[KkMm](?:上下文)?)`
+const TAG_SEPARATOR_SOURCE = String.raw`[·•|+,\/\-\s]`
+const CONTEXT_TOKEN_ONLY = new RegExp(`^${CONTEXT_TOKEN_SOURCE}$`, "u")
+const CONTEXT_TOKEN_LEADING = new RegExp(`^${TAG_SEPARATOR_SOURCE}*${CONTEXT_TOKEN_SOURCE}(?:${TAG_SEPARATOR_SOURCE}+|$)`, "iu")
+const CONTEXT_TOKEN_TRAILING = new RegExp(`(?:^|${TAG_SEPARATOR_SOURCE}+)${CONTEXT_TOKEN_SOURCE}${TAG_SEPARATOR_SOURCE}*$`, "iu")
+const CONTEXT_TOKEN_MIDDLE = new RegExp(`${TAG_SEPARATOR_SOURCE}+${CONTEXT_TOKEN_SOURCE}(?=${TAG_SEPARATOR_SOURCE}|$)`, "giu")
+const TAG_SEPARATOR_EDGES = /^[·•|+,\/\-\s]+|[·•|+,\/\-\s]+$/gu
+
+/** Remove every old context fragment (256K / 1M / 上下文 / 上下文·229K …) and keep only non-context text. */
+function stripContextTokens(value) {
+  let rest = String(value ?? "").trim()
+  for (let round = 0; round < 12 && rest; round += 1) {
+    if (CONTEXT_TOKEN_ONLY.test(rest)) return ""
+    const before = rest
+    rest = rest
+      .replace(CONTEXT_TOKEN_LEADING, "")
+      .replace(CONTEXT_TOKEN_TRAILING, "")
+      .replace(CONTEXT_TOKEN_MIDDLE, "")
+      .replace(TAG_SEPARATOR_EDGES, "")
+      .trim()
+    if (rest === before) break
+  }
+  return rest
+}
+
+export function modelTagOf(rawContext, existingTag = "") {
+  const contextTag = contextTagOf(rawContext)
+  const rest = stripContextTokens(existingTag)
+  if (!contextTag) return clipTag(rest)
+  if (!rest) return contextTag
+  return clipTag(`${contextTag}·${rest}`)
+}
+
 function entryOf(model) {
+  const text = model.kind === "text"
+  const rawContext = Number(model.context ?? 0)
+  const rawOutput = Number(model.output ?? 0)
+  const context = text ? magpieContextOf(rawContext) : 0
+  const limit = text
+    ? {
+        ...(context > 0 ? { context } : {}),
+        ...(Number.isFinite(rawOutput) && rawOutput > 0 ? { output: Math.trunc(rawOutput) } : {}),
+      }
+    : null
+  const tag = text ? modelTagOf(rawContext, model.tag) : ""
   return {
     id: model.id,
     name: model.name,
@@ -102,26 +188,190 @@ function entryOf(model) {
     reasoning: Boolean(model.reasoning),
     attachment: Boolean(model.vision),
     capabilities: capabilitiesOf(model),
-    ...(model.kind === "text" ? { limit: { context: model.context, output: model.output } } : {}),
+    ...(limit && Object.keys(limit).length > 0 ? { limit } : {}),
+    ...(tag ? { tag } : {}),
     ...(model.cost ? { cost: model.cost } : {}),
+    ...(Number.isFinite(model.rate) && model.rate > 0 ? { rate: model.rate } : {}),
+    ...(model.free === true ? { free: true } : {}),
   }
+}
+
+function selectableStaticModels() {
+  return selectableModels(MODELS)
+}
+
+function entriesFromModels(models) {
+  const entries = {}
+  for (const model of models) entries[model.id] = entryOf(model)
+  return entries
+}
+
+function staticEntries() {
+  return entriesFromModels(selectableStaticModels())
+}
+
+const FELL_BACK = Symbol.for("magpie.fellBack")
+const FELL_BACK_WHY = Symbol.for("magpie.fellBackWhy")
+
+function markFallback(entries, why) {
+  const out = { ...entries }
+  out[FELL_BACK] = true
+  if (why) out[FELL_BACK_WHY] = String(why)
+  return out
 }
 
 export function configHook() {
   return async (cfg) => {
     cfg.provider ??= {}
     const existing = cfg.provider[PROVIDER] ?? {}
-    const models = {}
-    for (const model of MODELS) models[model.id] = entryOf(model)
-    cfg.provider[PROVIDER] = { ...existing, name: existing.name || PROVIDER_NAME, website: existing.website || PROVIDER_WEBSITE, npm: existing.npm || SDK, api: existing.api || AGENT_BASE, models: { ...models, ...(existing.models ?? {}) } }
+    const staticModels = selectableStaticModels()
+    const models = entriesFromModels(staticModels)
+    const byId = new Map(staticModels.map((model) => [model.id, model]))
+    const previousModels = existing.models && typeof existing.models === "object" ? existing.models : {}
+    const refreshed = {}
+    const preserved = {}
+    for (const [key, value] of Object.entries(previousModels)) {
+      const publicId = publicModelIdOf(key)
+      const base = models[publicId]
+      if (!base) {
+        const knownModel = catalogModelOf(key) ?? catalogModelOf(publicId)
+        if (knownModel && isKnownUnavailableModel(knownModel)) continue
+        preserved[key] = value
+        continue
+      }
+      const previous = value && typeof value === "object" ? { ...value } : {}
+      const next = { ...previous, ...base }
+      const model = byId.get(publicId)
+      const mergedTag = model && model.kind === "text" ? modelTagOf(model.context, previous.tag) : base.tag
+      if (mergedTag) next.tag = mergedTag
+      else delete next.tag
+      if (!base.limit) delete next.limit
+      if (!base.cost) delete next.cost
+      if (!Number.isFinite(base.rate)) delete next.rate
+      if (base.free !== true) delete next.free
+      refreshed[publicId] = next
+    }
+    const nextModels = {}
+    for (const [id, entry] of Object.entries(models)) nextModels[id] = refreshed[id] ?? entry
+    for (const [key, value] of Object.entries(preserved)) {
+      if (!Object.prototype.hasOwnProperty.call(nextModels, key)) nextModels[key] = value
+    }
+    cfg.provider[PROVIDER] = {
+      ...existing,
+      name: existing.name || PROVIDER_NAME,
+      website: existing.website || PROVIDER_WEBSITE,
+      npm: existing.npm || SDK,
+      api: existing.api || AGENT_BASE,
+      models: nextModels,
+    }
   }
 }
 
-export function modelsHook() {
-  return async () => {
+async function fetchAccountTextRows(credential, signal, timeoutMs) {
+  const payload = await fetchJson(`${AGENT_BASE}/models`, credential, signal, timeoutMs)
+  return catalogRowsOf(payload)
+}
+
+async function fetchAccountMediaRows(credential, signal, timeoutMs) {
+  const groups = await listIntegrateModels(credential, {}, { timeoutMs, signal })
+  return mediaRowsOf(groups)
+}
+
+async function loadAccountCatalog(credential, { signal, timeoutMs }) {
+  const results = await Promise.allSettled([
+    fetchAccountTextRows(credential, signal, timeoutMs),
+    fetchAccountMediaRows(credential, signal, timeoutMs),
+    userInfo(credential, signal).catch(() => null),
+  ])
+  if (signal?.aborted) throw signal.reason ?? abortError()
+  const [textResult, mediaResult, userResult] = results
+  return {
+    text: textResult.status === "fulfilled" ? textResult.value : null,
+    textError: textResult.status === "rejected" ? redactText(String(textResult.reason?.message ?? textResult.reason)) : "",
+    media: mediaResult.status === "fulfilled" ? mediaResult.value : null,
+    mediaError: mediaResult.status === "rejected" ? redactText(String(mediaResult.reason?.message ?? mediaResult.reason)) : "",
+    user: userResult.status === "fulfilled" ? userResult.value : null,
+  }
+}
+
+function mergeLiveModel(model, row) {
+  return { ...model, ...liveOverridesOf(row) }
+}
+
+function textEntriesFor(catalog, entitlements) {
+  const models = selectableStaticModels().filter((model) => model.kind === "text")
+  const rows = Array.isArray(catalog?.text) ? catalog.text : null
+  if (rows && rows.length > 0) {
+    const matched = new Map()
+    for (const row of rows) {
+      if (!rowIsAvailable(row, entitlements)) continue
+      const model = matchCatalogModel(models, row)
+      if (model && !matched.has(model.id)) matched.set(model.id, row)
+    }
+    if (matched.size > 0) {
+      const entries = {}
+      for (const model of models) {
+        const row = matched.get(model.id)
+        if (row) entries[model.id] = entryOf(mergeLiveModel(model, row))
+      }
+      return { entries, why: "" }
+    }
+    return { entries: entriesFromModels(models), why: "账号文本模型目录与本地目录无匹配" }
+  }
+  const why = catalog?.textError ? `账号文本模型目录读取失败：${catalog.textError}` : "账号文本模型目录为空"
+  return { entries: entriesFromModels(models), why }
+}
+
+function mediaEntriesFor(catalog, entitlements) {
+  const models = selectableStaticModels().filter((model) => model.kind !== "text")
+  const rows = Array.isArray(catalog?.media) ? catalog.media : null
+  if (rows && rows.length > 0) {
+    const byPublicId = new Map()
+    for (const row of rows) {
+      if (!rowIsAvailable(row, entitlements)) continue
+      const publicId = String(row.publicId ?? row.apiId ?? row.id ?? row.value ?? "").trim()
+      if (publicId && !byPublicId.has(publicId)) byPublicId.set(publicId, row)
+    }
     const entries = {}
-    for (const model of MODELS) entries[model.id] = entryOf(model)
-    return entries
+    for (const model of models) {
+      const keys = [model.apiId, model.id, ...(Array.isArray(model.aliases) ? model.aliases : [])]
+      const row = keys.map((key) => byPublicId.get(String(key ?? "").trim())).find(Boolean)
+      if (!row) continue
+      if (model.kind === "image" && !rowHasImageConstraints(row)) continue
+      entries[model.id] = entryOf(model)
+    }
+    if (Object.keys(entries).length > 0) return { entries, why: "" }
+    return { entries: entriesFromModels(models), why: "账号媒体模型目录与本地目录无匹配" }
+  }
+  const why = catalog?.mediaError ? `账号媒体模型目录读取失败：${catalog.mediaError}` : "账号媒体模型目录为空"
+  return { entries: entriesFromModels(models), why }
+}
+
+export function modelsHook() {
+  const catalogCache = createCatalogCache()
+  return async (_provider, options = {}) => {
+    const auth = options?.auth
+    const signal = options?.signal
+    const credential = readCredential(auth)
+    if (!credential.cookie) return staticEntries()
+    const accountKey = credentialHash(credential) || "account"
+    const limits = limitsOf()
+    let loaded
+    try {
+      loaded = await catalogCache.get(accountKey, () => loadAccountCatalog(credential, { signal, timeoutMs: limits.requestTimeoutMs }))
+    } catch (error) {
+      return markFallback(staticEntries(), `账号模型目录读取失败：${redactText(String(error?.message ?? error))}`)
+    }
+    const catalog = loaded?.value ?? null
+    const entitlements = accountEntitlementsOf(catalog?.user)
+    const textPart = textEntriesFor(catalog, entitlements)
+    const mediaPart = mediaEntriesFor(catalog, entitlements)
+    const entries = { ...textPart.entries, ...mediaPart.entries }
+    if (Object.keys(entries).length === 0) {
+      return markFallback(staticEntries(), "账号模型目录没有可用条目，已回退静态目录")
+    }
+    const why = [textPart.why, mediaPart.why].filter(Boolean).join("；")
+    return why ? markFallback(entries, why) : entries
   }
 }
 

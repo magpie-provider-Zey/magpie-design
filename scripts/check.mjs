@@ -164,8 +164,13 @@ const legacyPublicIds = ["moonshot/kimi-k2.7-code", "MiniMax/MiniMax-M3", "bedro
 if (contextModule) {
   const idKey = (value) => String(value ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "")
   const byId = Object.fromEntries(contextModule.MODELS.map((model) => [model.id, model]))
-  const badNames = contextModule.MODELS.filter((model) => model.kind === "text" && !idKey(model.name).includes(idKey(model.id)))
-  expect(badNames.length === 0, "文本模型显示名包含模型 id 字母数字（前端 rawId 规则）", `不满足：${badNames.map((model) => model.id).join("、")}`)
+  const badNames = contextModule.MODELS.filter((model) => !idKey(model.name).includes(idKey(model.id)))
+  expect(badNames.length === 0, "全部模型（含图片）显示名包含模型 id 字母数字（前端 rawId 规则）", `不满足：${badNames.map((model) => model.id).join("、")}`)
+  const rawLeaks = contextModule.MODELS.filter((model) => {
+    const apiKey = idKey(model.apiId)
+    return apiKey && apiKey !== idKey(model.id) && idKey(model.name).includes(apiKey)
+  })
+  expect(rawLeaks.length === 0, "模型显示名不包含上游 raw apiId（前端 rawId 规则）", `露出 raw apiId：${rawLeaks.map((model) => model.id).join("、")}`)
   const allNames = contextModule.MODELS.map((model) => model.name || model.id)
   expect(new Set(allNames).size === allNames.length, "51 模型显示名互不重复（前端 tell 规则）", "重名会在前端露出原始 id 小字")
   const mismatched = textModelIds.filter(([id, name, apiId]) => byId[id]?.name !== name || byId[id]?.apiId !== apiId)
@@ -183,10 +188,62 @@ if (contextModule) {
   } catch (error) {
     expect(false, "catalog.mjs 可导入", String(error?.message ?? error))
   }
+  try {
+    const hooksModule = await import(pathToFileURL(join(ROOT, "src", "hooks.mjs")).href)
+    const entries = await hooksModule.modelsHook()()
+    const entryList = Object.entries(entries)
+    const textEntries = entryList.filter(([, entry]) => entry.capabilities?.output?.text)
+    const imageEntries = entryList.filter(([, entry]) => entry.capabilities?.output?.image)
+    const videoEntries = entryList.filter(([, entry]) => entry.capabilities?.output?.video)
+    expect(
+      entryList.length === 50 && textEntries.length === 25 && imageEntries.length === 6 && videoEntries.length === 19,
+      `provider.models 列出 50 个可用模型（文本 ${textEntries.length} / 图片 ${imageEntries.length} / 视频 ${videoEntries.length}）`,
+      "25 文本 + 6 图片 + 19 视频（已知不可用项已剔除）",
+    )
+    expect(entries["自由灵感模版 (I2I)-image"] === undefined, "已知不可用的自由灵感模版不列在模型表", "上游 400 模型约束不存在")
+    const cappedOk = textEntries.every(([, entry]) => entry.limit.context < 1_000_000 || entry.limit.context === 1_000_000)
+    expect(cappedOk, ">=1M 上下文统一写成 1,000,000", "前端 ctxShort 只有整 1M 才显示 1M")
+    const tagOk = textEntries.every(([, entry]) => {
+      const context = entry.limit?.context ?? 0
+      if (context >= 1_000_000) return entry.tag === undefined
+      return entry.tag === `${Math.round(context / 1000)}K`
+    })
+    expect(tagOk, "<1M 模型写 Math.round(context/1000)+K tag，1M 不写 tag", "前端只给 >=1M 画上下文徽章")
+    expect(entryList.every(([, entry]) => entry.tag === undefined || String(entry.tag).length <= 16), "模型 tag ≤16 字", "宿主 tag 长度上限")
+    const cappedCount = textEntries.filter(([, entry]) => contextModule.MODELS.find((model) => model.id === entry.id)?.context > 1_000_000 && entry.limit.context === 1_000_000).length
+    expect(cappedCount === 7, "7 个真实上下文 >1M 的文本模型封顶为 1,000,000", `实际 ${cappedCount}`)
+    const taggedCount = textEntries.filter(([, entry]) => typeof entry.tag === "string" && entry.tag.length > 0).length
+    expect(taggedCount === 8, "8 个 <1M 文本模型带 K tag", `实际 ${taggedCount}`)
+
+    const cfg = {
+      provider: {
+        ddesign: {
+          models: {
+            "deepseek-v4-flash-0731": { limit: { context: 1050000, output: 384000 } },
+            "gemini-3-pro-preview": { limit: { context: 256000, output: 65536 }, tag: "stale-tag" },
+          },
+        },
+      },
+    }
+    await hooksModule.configHook()(cfg)
+    const configured = cfg.provider.ddesign.models
+    expect(configured["deepseek-v4-flash-0731"].limit.context === 1000000, "config 刷新旧配置的 1M 封顶", "旧 1050000 不得压过新值")
+    expect(
+      configured["gemini-3-pro-preview"].tag.startsWith("256K") && configured["gemini-3-pro-preview"].tag.length <= 16,
+      "config 刷新旧配置的 K tag 并合并原 tag",
+      `实际 ${configured["gemini-3-pro-preview"].tag}`,
+    )
+
+    const hooksText = readFileSync(join(ROOT, "src", "hooks.mjs"), "utf8")
+    expect(hooksText.includes("/models") && hooksText.includes("magpie.fellBack"), "hooks.mjs 接入账号模型目录与回退标记", "账号可用模型过滤")
+  } catch (error) {
+    expect(false, "hooks.mjs 可导入", String(error?.message ?? error))
+  }
 }
 
 const readmeText = readFileSync(join(ROOT, "README.md"), "utf8")
-expect(readmeText.includes("51") && readmeText.includes("magpie-design"), "README 写明 51 模型与包名", "README 未同步")
+expect(readmeText.includes("51") && readmeText.includes("magpie-design"), "README 写明上游快照 51 模型与包名", "README 未同步")
+expect(readmeText.includes("50 个可用模型") && readmeText.includes("1,000,000") && readmeText.includes("991K"), "README 写明 50 可用模型、1M 封顶与 K tag", "README 未同步上下文/tag")
 expect(textModelIds.every(([id, name]) => readmeText.includes("`" + id + "`") && readmeText.includes(name)), "README 模型表同步 6 个清理模型", "README 未同步公开 id 或显示名")
 expect(existsSync(join(ROOT, "NOTICE.md")) && readFileSync(join(ROOT, "NOTICE.md"), "utf8").includes("NOTICE"), "NOTICE.md 存在且含标题", "NOTICE")
 const probeText = readFileSync(join(ROOT, "scripts", "probe-live.mjs"), "utf8")

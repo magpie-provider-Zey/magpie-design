@@ -479,7 +479,7 @@ export const MODELS = [
   },
   {
     "apiId": "d4967573501411f08f2e00163e00a7ab",
-    "name": "标准图片模型 (I2I)",
+    "name": "标准图片模型 (I2I) image",
     "kind": "image",
     "group": "I2I",
     "context": 0,
@@ -489,11 +489,14 @@ export const MODELS = [
     "vision": true,
     "video": false,
     "temperature": false,
-    "id": "标准图片模型 (I2I)-image"
+    "id": "标准图片模型 (I2I)-image",
+    "aliases": [
+      "标准图片模型 (I2I)"
+    ]
   },
   {
     "apiId": "03871877c5d311f08f2e00163e00a7ab",
-    "name": "全能图片玩法 (I2I)",
+    "name": "全能图片玩法 (I2I) image",
     "kind": "image",
     "group": "I2I",
     "context": 0,
@@ -503,11 +506,14 @@ export const MODELS = [
     "vision": true,
     "video": false,
     "temperature": false,
-    "id": "全能图片玩法 (I2I)-image"
+    "id": "全能图片玩法 (I2I)-image",
+    "aliases": [
+      "全能图片玩法 (I2I)"
+    ]
   },
   {
     "apiId": "455bda95909611f18f2e00163e00a7ab",
-    "name": "Seedream 5.0 pro (I2I)",
+    "name": "Seedream 5.0 pro (I2I) image",
     "kind": "image",
     "group": "I2I",
     "context": 0,
@@ -517,7 +523,10 @@ export const MODELS = [
     "vision": true,
     "video": false,
     "temperature": false,
-    "id": "Seedream 5.0 pro (I2I)-image"
+    "id": "Seedream 5.0 pro (I2I)-image",
+    "aliases": [
+      "Seedream 5.0 pro (I2I)"
+    ]
   },
   {
     "apiId": "49b1c59371d311f08f2e00163e00a7ab",
@@ -549,7 +558,7 @@ export const MODELS = [
   },
   {
     "apiId": "zi_you_ling_gan",
-    "name": "自由灵感模版 (I2I)",
+    "name": "自由灵感模版 (I2I) image",
     "kind": "image",
     "group": "I2I",
     "context": 0,
@@ -559,7 +568,10 @@ export const MODELS = [
     "vision": true,
     "video": false,
     "temperature": false,
-    "id": "自由灵感模版 (I2I)-image"
+    "id": "自由灵感模版 (I2I)-image",
+    "aliases": [
+      "自由灵感模版 (I2I)"
+    ]
   },
   {
     "apiId": "e4f304868d264f7ea27aad193d89e513",

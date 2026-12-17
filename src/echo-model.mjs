@@ -1,12 +1,14 @@
 // Unified response correction for chat completions (JSON and SSE).
 // Rules:
-//  - `model` is rewritten to the requested model id only when the upstream value is
-//    equivalent to the requested model (catalog id / name / apiId / legacy alias).
-//    Unknown or different model values pass through untouched so real swaps stay visible.
+//  - `model` is always rewritten to the requested public model id on chat
+//    completion payloads (alias, display name, apiId, unknown/raw id or a
+//    missing field alike), so raw upstream ids never reach the host and
+//    request-vs-served stays consistent. Non-chat payloads without a model
+//    field (e.g. HTTP 200 business errors) are left untouched.
 //  - reasoning is dual-written: reasoning_content <-> reasoning on message/delta/root.
 //  - SSE is transformed line-by-line with newline preservation (see sse.mjs).
 
-import { equivalentEchoModelSet, publicModelIdOf } from "./catalog.mjs"
+import { publicModelIdOf } from "./catalog.mjs"
 import { transformSseStream } from "./sse.mjs"
 
 function dualWriteReasoning(target) {
@@ -37,13 +39,17 @@ export function rewriteReasoningShape(json) {
   return changed
 }
 
+function isChatCompletionPayload(json) {
+  if (Array.isArray(json?.choices)) return true
+  return typeof json?.object === "string" && /^chat\.completion(?:\.chunk)?$/i.test(json.object)
+}
+
 export function rewriteModelAndReasoning(json, requestedModel) {
   if (!json || typeof json !== "object" || Array.isArray(json)) return false
   let changed = false
   const echoModel = publicModelIdOf(requestedModel)
-  if (echoModel && typeof json.model === "string") {
-    const value = json.model.trim()
-    if (value && value !== echoModel && equivalentEchoModelSet(echoModel).has(value.toLowerCase())) {
+  if (echoModel && (isChatCompletionPayload(json) || typeof json.model === "string")) {
+    if (json.model !== echoModel) {
       json.model = echoModel
       changed = true
     }
