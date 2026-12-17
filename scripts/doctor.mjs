@@ -99,6 +99,22 @@ if (plugin) {
   check(entries.filter(([, entry]) => entry.capabilities?.output?.image).every(([id]) => /image/iu.test(id)), "图片模型 id 均含 image", "宿主供图判据")
   check(entries.filter(([, entry]) => entry.capabilities?.output?.video).every(([, entry]) => entry.capabilities.input.image === true), "视频模型均声明 input.image", "I2V/V2V 首帧输入")
   check(entries.filter(([, entry]) => entry.capabilities?.output?.text).every(([, entry]) => entry.limit?.context > 0 && entry.limit?.output > 0), "文本模型 limit 齐全", "context/output")
+  const idKeyOf = (value) => String(value ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "")
+  const textEntries = entries.filter(([, entry]) => entry.capabilities?.output?.text)
+  check(textEntries.every(([, entry]) => entry.name && idKeyOf(entry.name).includes(idKeyOf(entry.id))), "文本模型显示名包含模型 id 字母数字（rawId 规则）", "显示名需含 id 字母数字")
+  const displayNames = entries.map(([, entry]) => entry.name || entry.id)
+  check(new Set(displayNames).size === displayNames.length, "模型显示名互不重复（tell 规则）", "同渠道重名会露出原始 id 小字")
+  const legacyIds = ["moonshot/kimi-k2.7-code", "MiniMax/MiniMax-M3", "bedrock/claude-sonnet-5", "vertex/claude-sonnet-5"]
+  check(legacyIds.every((id) => !entries.some(([key]) => key === id)), "旧公开 id 不列在模型表", "旧 id 只作请求别名")
+  const expectedApiIds = {
+    "kimi-k2.7-code": "moonshot/kimi-k2.7-code",
+    "minimax-m3": "MiniMax/MiniMax-M3",
+    "claude-sonnet-5-bedrock": "bedrock/claude-sonnet-5",
+    "claude-sonnet-5-vertex": "vertex/claude-sonnet-5",
+    "deepseek-v4-flash-0731": "deepseek-v4-flash-0731",
+    "gemini-3-pro-preview": "gemini-3-pro-preview",
+  }
+  check(Object.entries(expectedApiIds).every(([id, apiId]) => entries.find(([key]) => key === id)?.[1]?.apiId === apiId), "6 个清理模型公开 id 映射上游 apiId", "id/apiId 映射")
 }
 
 console.log("")

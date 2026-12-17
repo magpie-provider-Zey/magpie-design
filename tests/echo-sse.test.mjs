@@ -43,10 +43,13 @@ test("JSON 回显：等价的目录名/显示名回写成请求 id，未知值�
   const missing = JSON.stringify({ id: "x", choices: [] })
   assert.equal(rewriteJsonText(missing, "claude-sonnet-5"), missing)
 
-  // 旧别名（带分组后缀）仍等价
+  // 旧别名（带分组后缀）仍等价，且归一为目录公开 id
   const alias = JSON.stringify({ model: "万相2.7-image (I2I)" })
   const legacy = rewriteJsonText(alias, "万相2.7-image (I2I)-image")
-  assert.equal(JSON.parse(legacy).model, "万相2.7-image (I2I)-image")
+  assert.equal(JSON.parse(legacy).model, "万相2.7-image (I2I)")
+  // requestedModel 传 apiId 时同样归一为公开 id（不是 apiId）
+  const apiEcho = rewriteJsonText(JSON.stringify({ model: "moonshot/kimi-k2.7-code", choices: [] }), "moonshot/kimi-k2.7-code")
+  assert.equal(JSON.parse(apiEcho).model, "kimi-k2.7-code")
 
   assert.equal(rewriteJsonText("not json", "claude-sonnet-5"), "not json")
   assert.equal(rewriteJsonText("[1,2,3]", "claude-sonnet-5"), "[1,2,3]")

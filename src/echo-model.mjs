@@ -6,7 +6,7 @@
 //  - reasoning is dual-written: reasoning_content <-> reasoning on message/delta/root.
 //  - SSE is transformed line-by-line with newline preservation (see sse.mjs).
 
-import { equivalentEchoModelSet } from "./catalog.mjs"
+import { equivalentEchoModelSet, publicModelIdOf } from "./catalog.mjs"
 import { transformSseStream } from "./sse.mjs"
 
 function dualWriteReasoning(target) {
@@ -40,10 +40,11 @@ export function rewriteReasoningShape(json) {
 export function rewriteModelAndReasoning(json, requestedModel) {
   if (!json || typeof json !== "object" || Array.isArray(json)) return false
   let changed = false
-  if (requestedModel && typeof json.model === "string") {
+  const echoModel = publicModelIdOf(requestedModel)
+  if (echoModel && typeof json.model === "string") {
     const value = json.model.trim()
-    if (value && value !== requestedModel && equivalentEchoModelSet(requestedModel).has(value.toLowerCase())) {
-      json.model = requestedModel
+    if (value && value !== echoModel && equivalentEchoModelSet(echoModel).has(value.toLowerCase())) {
+      json.model = echoModel
       changed = true
     }
   }

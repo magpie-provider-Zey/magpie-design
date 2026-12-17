@@ -4,10 +4,10 @@
 
 ## 模型目录
 
-- 文本 25 条：模型键 = 上游 `value`（真实 id，如 `claude-sonnet-5`、`gpt-6.1-sol`），显示名 = 上游 `label`；`limit.context = maxContextLength`，`limit.output = maxOutputLength`；`capabilities.toolcall = toolCall`，`reasoning`，`input.image/video` 按 `inputModalities`（`multimodal` 作并集）；`capabilities.temperature = supportsTemperature`；有 `costInput`/`costOutput` 时写 `cost: { input, output }`（每百万 token USD），不再把 `costInput` 冒充 `rate`。
+- 文本 25 条：对外公开 id 为干净 slug（与显示名一一对应，显示名字母数字包含 id 字母数字，避免宿主前端 rawId/tell 露出原始 id 小字）：`kimi-k2.7-code`（Kimi K2.7 Code，apiId `moonshot/kimi-k2.7-code`）、`minimax-m3`（MiniMax-M3，apiId `MiniMax/MiniMax-M3`）、`claude-sonnet-5-bedrock`（Claude Sonnet 5 (Bedrock)，apiId `bedrock/claude-sonnet-5`）、`claude-sonnet-5-vertex`（Claude Sonnet 5 (Vertex)，apiId `vertex/claude-sonnet-5`）、`deepseek-v4-flash-0731`（DeepSeek V4 Flash 0731）、`gemini-3-pro-preview`（Gemini 3 Pro Preview）与其余 19 条；`apiId` / `api.id` 保留上游真实 `value`（如 `claude-sonnet-5`、`gpt-6.1-sol`），`limit.context = maxContextLength`，`limit.output = maxOutputLength`；`capabilities.toolcall = toolCall`，`reasoning`，`input.image/video` 按 `inputModalities`（`multimodal` 作并集）；`capabilities.temperature = supportsTemperature`；有 `costInput`/`costOutput` 时写 `cost: { input, output }`（每百万 token USD），不再把 `costInput` 冒充 `rate`。
 - 图片 7 条（I2I）：`api.id` = 上游 `publicId`；键 = 上游 `name` + ` (I2I)`，其中 4 个不含 `image` 的键追加 `-image`（宿主供图判据要求 id 含 `image`）；`capabilities.output = { image: true, text: false }`；`limit` 省略。
 - 视频 19 条：按 `publicId` 合并 V2V/I2V 重复行（原 34 行 -> 19 个模型）；键/显示名 = 上游 `name`；`capabilities.output = { video: true, text: false }`，`input.image` 全部为 true（I2V 首帧或 V2V 参考图），`input.video` 按 V2V `refUploadConfig.supportedTypes` 含 `VIDEO` 置 true（15 个）；`limit` 省略。
-- 旧键兼容：`src/catalog.mjs` 的 `apiIdOf` 同时接受 `name`、带 ` (V2V)/(I2V)/(I2I)` 的旧键与 `-image` 后缀，映射回 `apiId`（`::` 前缀按上游旧格式切分）。
+- 旧键兼容：`src/catalog.mjs` 的 `apiIdOf` / `catalogModelOf` 同时接受公开 id、显示名、`apiId`、`aliases`（旧公开 id，如 `moonshot/kimi-k2.7-code`、`MiniMax/MiniMax-M3`、`bedrock/claude-sonnet-5`、`vertex/claude-sonnet-5`）、带 ` (V2V)/(I2V)/(I2I)` 的旧键与 `-image` 后缀，映射回 `apiId`（`::` 前缀按上游旧格式切分后继续映射）。
 - 成本点（堆豆，2026-12-16 目录 `pointRule`）：图片 10 / 25 / 60；视频 14–90（最便宜 HappyWan I2V 14）。本插件不把堆豆写进 `cost`（宿主 cost 是 USD/百万 token）。
 
 ## 端点
@@ -23,7 +23,8 @@
 
 ## 聊天响应修正（`src/echo-model.mjs` + `src/sse.mjs`）
 
-- **model 回显**：仅当上游 `model` 与请求模型**等价**时（目录 id、显示名、apiId、旧别名；忽略大小写）回写为请求的 model id；
+- **model 回显**：仅当上游 `model` 与请求模型**等价**时（目录公开 id、显示名、apiId、`aliases` 旧公开 id；忽略大小写）归一为目录**公开 id**；
+  请求 `body.model` 是 `api.id`（gateway 传 apiId）时同样归一为公开 id（如 `moonshot/kimi-k2.7-code` → `kimi-k2.7-code`），
   未知值、缺失值或另一个模型名一律透传，不掩盖真实换模型。
 - **reasoning 双写**：`choices[].message`、`choices[].delta` 与根对象的 `reasoning_content` ↔ `reasoning` 互为副本；
   两边都有不同值时保持原文不动。

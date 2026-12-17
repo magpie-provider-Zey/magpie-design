@@ -136,8 +136,9 @@ expect(
   `语法失败：${syntaxFailures.map((file) => file.split(/[\\/]/).slice(-1)[0]).join("、")}`,
 )
 
+let contextModule = null
 try {
-  const contextModule = await import(pathToFileURL(join(ROOT, "src", "context.mjs")).href)
+  contextModule = await import(pathToFileURL(join(ROOT, "src", "context.mjs")).href)
   const kindCounts = contextModule.MODELS.reduce((counts, model) => {
     counts[model.kind] = (counts[model.kind] ?? 0) + 1
     return counts
@@ -151,8 +152,42 @@ try {
   expect(false, "context.mjs 可导入", String(error?.message ?? error))
 }
 
+const textModelIds = [
+  ["kimi-k2.7-code", "Kimi K2.7 Code", "moonshot/kimi-k2.7-code"],
+  ["minimax-m3", "MiniMax-M3", "MiniMax/MiniMax-M3"],
+  ["claude-sonnet-5-bedrock", "Claude Sonnet 5 (Bedrock)", "bedrock/claude-sonnet-5"],
+  ["claude-sonnet-5-vertex", "Claude Sonnet 5 (Vertex)", "vertex/claude-sonnet-5"],
+  ["deepseek-v4-flash-0731", "DeepSeek V4 Flash 0731", "deepseek-v4-flash-0731"],
+  ["gemini-3-pro-preview", "Gemini 3 Pro Preview", "gemini-3-pro-preview"],
+]
+const legacyPublicIds = ["moonshot/kimi-k2.7-code", "MiniMax/MiniMax-M3", "bedrock/claude-sonnet-5", "vertex/claude-sonnet-5"]
+if (contextModule) {
+  const idKey = (value) => String(value ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "")
+  const byId = Object.fromEntries(contextModule.MODELS.map((model) => [model.id, model]))
+  const badNames = contextModule.MODELS.filter((model) => model.kind === "text" && !idKey(model.name).includes(idKey(model.id)))
+  expect(badNames.length === 0, "文本模型显示名包含模型 id 字母数字（前端 rawId 规则）", `不满足：${badNames.map((model) => model.id).join("、")}`)
+  const allNames = contextModule.MODELS.map((model) => model.name || model.id)
+  expect(new Set(allNames).size === allNames.length, "51 模型显示名互不重复（前端 tell 规则）", "重名会在前端露出原始 id 小字")
+  const mismatched = textModelIds.filter(([id, name, apiId]) => byId[id]?.name !== name || byId[id]?.apiId !== apiId)
+  expect(mismatched.length === 0, "6 个清理模型公开 id/显示名/apiId 对齐映射", `不一致：${mismatched.map(([id]) => id).join("、")}`)
+  const legacyListed = legacyPublicIds.filter((id) => byId[id] !== undefined)
+  expect(legacyListed.length === 0, "旧公开 id 不列在模型表里", `仍在表中：${legacyListed.join("、")}`)
+  try {
+    const catalogModule = await import(pathToFileURL(join(ROOT, "src", "catalog.mjs")).href)
+    const newOk = textModelIds.every(([id, , apiId]) => catalogModule.apiIdOf(id) === apiId)
+    expect(newOk, "新公开 id 经 apiIdOf 映射到上游 apiId", "apiIdOf 未覆盖新公开 id")
+    const aliasOk = legacyPublicIds.every((id) => catalogModule.apiIdOf(id) === id)
+    expect(aliasOk, "旧公开 id 仍可作请求别名映射到上游 apiId", "旧 id 请求无法映射")
+    const echoOk = catalogModule.equivalentEchoModelSet("claude-sonnet-5-bedrock").has("bedrock/claude-sonnet-5")
+    expect(echoOk, "等价回声集合包含旧 public id 别名", "回声修正缺别名")
+  } catch (error) {
+    expect(false, "catalog.mjs 可导入", String(error?.message ?? error))
+  }
+}
+
 const readmeText = readFileSync(join(ROOT, "README.md"), "utf8")
 expect(readmeText.includes("51") && readmeText.includes("magpie-design"), "README 写明 51 模型与包名", "README 未同步")
+expect(textModelIds.every(([id, name]) => readmeText.includes("`" + id + "`") && readmeText.includes(name)), "README 模型表同步 6 个清理模型", "README 未同步公开 id 或显示名")
 expect(existsSync(join(ROOT, "NOTICE.md")) && readFileSync(join(ROOT, "NOTICE.md"), "utf8").includes("NOTICE"), "NOTICE.md 存在且含标题", "NOTICE")
 const probeText = readFileSync(join(ROOT, "scripts", "probe-live.mjs"), "utf8")
 expect(probeText.includes("--confirm") && probeText.includes("3426"), "probe-live 默认不发请求并指向 3426", "探测脚本约束缺失")

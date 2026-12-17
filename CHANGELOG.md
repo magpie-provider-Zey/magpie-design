@@ -1,5 +1,40 @@
 # CHANGELOG
 
+## 0.3.7-local.20261217c — 2026-12-17（第四轮回显归一为目录公开 id）
+
+改了什么：
+- 回声目标归一（`src/catalog.mjs`、`src/hooks.mjs`、`src/echo-model.mjs`）：magpie 传给插件 loader 的 `body.model` 是 `api.id`（上游真实 id，如 `moonshot/kimi-k2.7-code`），此前 `requestedModel` 直接取 `parsed.model`，等价回声被回写成该 apiId，宿主 `usage.jsonl` 的 `served` 出现原始值、UI 显示橙色原始模型标签。现 `src/catalog.mjs` 新增 `publicModelIdOf`（公开 id / 显示名 / apiId / 旧别名 / `::` 前缀 → 目录公开 id，未知值原样返回）；`src/hooks.mjs` 在改写上游 body 前把 `requestedModel` 归一为公开 id，`src/echo-model.mjs` 的 `rewriteModelAndReasoning` 也把目标归一为公开 id；流式（SSE）与非流式（JSON）共用该路径。只改写等价回声（同模型的已知别名 / apiId / 显示名），未知值与真实换模型原样透传。
+- 测试（81 项）：`tests/model-ids.test.mjs` 扩展到 7 项——公开 id 与旧别名请求回声均为公开 id；gateway 传 apiId 时上游收到 apiId、非流式与流式回声均为公开 id；apiId 输入下真实换模型不被伪装；`publicModelIdOf` 与 `rewrite*` 直接调用覆盖。`tests/echo-sse.test.mjs` 旧别名断言改为归一公开 id，并加 apiId 输入回声断言。
+- 文档：README、`docs/protocol.md`、`docs/parity.md`、NOTICE.md 同步「回声归一为目录公开 id」。
+
+怎么验证：
+- `node --test "tests/*.test.mjs"`：81 项全部通过，0 失败，exit 0。
+- `node scripts/check.mjs`：115 项全部通过，exit 0；`node scripts/doctor.mjs`：28 项全部通过，exit 0。
+- 证据档位：单元/mock、静态审查；**实机未验证**。
+
+未验证：
+- 未执行 `magpie plugin off/on`、未重启网关；运行中的 3425 是否加载新代码、宿主 UI 与 `usage.jsonl` 的 `served` 是否已为公开 id 未实机确认。
+- 未发真实上游请求：真实上游在 apiId 请求下的回显值未复测。
+
+## 0.3.7-local.20261217b — 2026-12-17（第四轮公开模型 id 清理，对齐宿主 UI）
+
+改了什么：
+- 公开 id 清理（`src/context.mjs`）：文本 6 个模型改为干净 slug 并配对应显示名（`kimi-k2.7-code` / Kimi K2.7 Code、`minimax-m3` / MiniMax-M3、`claude-sonnet-5-bedrock` / Claude Sonnet 5 (Bedrock)、`claude-sonnet-5-vertex` / Claude Sonnet 5 (Vertex)、`deepseek-v4-flash-0731` / DeepSeek V4 Flash 0731、`gemini-3-pro-preview` / Gemini 3 Pro Preview）；显示名字母数字包含 id 字母数字且同渠道不重名，避免宿主前端 rawId/tell 规则把原始 id 小字露出来。
+- apiId 与别名（`src/context.mjs`、`src/catalog.mjs`）：`apiId` 与 `api.id` 保留上游真实 id（`moonshot/kimi-k2.7-code`、`MiniMax/MiniMax-M3`、`bedrock/claude-sonnet-5`、`vertex/claude-sonnet-5` 等）；`aliases` 记录 4 个改动模型的旧公开 id；`apiIdOf` / `catalogModelOf` / `staticMediaModelOf` / `equivalentEchoModelSet` 支持别名（`::` 前缀切分后继续映射），旧公开 id 仍作请求别名兼容且不列在模型表里。
+- 元数据：能力、上下文、输出、费用、temperature、reasoning 等字段与改动前一致；静态目录与模型表键同步为公开 id，config / models 钩子只列新 id。
+- 检查与文档：`scripts/check.mjs` 107→115 项（文本显示名含 id 字母数字、显示名唯一、6 模型映射、旧 id 不入表、apiIdOf 新/旧映射、回声集合含别名、README 同步）；`scripts/doctor.mjs` 24→28 项（rawId/tell、旧 id 不入表、apiId 映射）；README、`docs/protocol.md`、`docs/parity.md`、NOTICE.md 同步。
+- 测试（74→81 项）：`tests/media.test.mjs` 与 `tests/resilience.test.mjs` 更新到公开 slug / 别名语义，新增 `tests/model-ids.test.mjs` 4 项（映射与元数据保持、rawId/tell 规则、apiId 与回声别名、loader 聊天新旧 id 上游映射与回声回写）。
+
+怎么验证：
+- `node --test "tests/*.test.mjs"`：81 项全部通过，0 失败，exit 0。
+- `node scripts/check.mjs`：115 项全部通过，exit 0（含语法检查）。
+- `node scripts/doctor.mjs`：28 项全部通过，exit 0。
+- 证据档位：单元/端到端 mock、静态审查；**实机未验证**。
+
+未验证：
+- 未执行 `magpie plugin off/on`、未重启网关；运行中的 3425 是否加载新代码、宿主 UI 是否不再显示 rawId/tell 小字未实机确认。
+- 未发真实上游请求：真实上游对公开 id/别名请求的响应与回声值未复测；媒体 4 个带 `-image` 后缀的 id 未纳入本轮（宿主供图要求 id 含 `image`）。
+
 ## 0.3.7-local.20261217 — 2026-12-17（第三轮本地打磨 + 文档整理）
 
 改了什么：

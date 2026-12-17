@@ -3,7 +3,7 @@ import { credentialHash, readCredential } from "./credential.mjs"
 import { browserLogin } from "./browser-login.mjs"
 import { createImageTask, createVideoTask, getTaskStatus, listIntegrateModels, waitForTask } from "./media.mjs"
 import { balanceTextOf, isPayloadObject, normalizeAmount, payloadSnippet, quotaWindowsOf } from "./quota.mjs"
-import { apiIdOf, createCatalogCache, staticMediaModelOf } from "./catalog.mjs"
+import { apiIdOf, createCatalogCache, publicModelIdOf, staticMediaModelOf } from "./catalog.mjs"
 import { rewriteJsonText, rewriteSseStream } from "./echo-model.mjs"
 import { createRequestGate } from "./gate.mjs"
 import {
@@ -447,7 +447,7 @@ async function chatCompletion({ credential, input, init, ctx }) {
       const text = typeof requestBody === "string" ? requestBody : new TextDecoder().decode(requestBody)
       const parsed = JSON.parse(text)
       if (typeof parsed?.model === "string") {
-        requestedModel = parsed.model
+        requestedModel = publicModelIdOf(parsed.model)
         parsed.model = apiIdOf(parsed.model)
       }
       wantsStream = parsed?.stream === true

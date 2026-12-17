@@ -7,30 +7,46 @@ const GROUP_SUFFIX = /\s*\((?:V2V\/I2V|I2V\/V2V|V2V|I2V|I2I)\)$/i
 
 export const DEFAULT_CATALOG_TTL_MS = 5 * 60_000
 
-export function apiIdOf(modelId) {
+function keyCandidatesOf(modelId) {
   const raw = String(modelId ?? "").trim()
-  if (!raw) return ""
+  if (!raw) return []
   const strippedImage = raw.replace(/-image$/i, "")
   const strippedGroup = raw.replace(GROUP_SUFFIX, "")
   const strippedBoth = strippedImage.replace(GROUP_SUFFIX, "")
-  const candidates = [raw, strippedImage, strippedGroup, strippedBoth]
-  const found = MODELS.find((model) =>
-    candidates.includes(model.id) || candidates.includes(model.name) || candidates.includes(model.apiId),
-  )
+  return [raw, strippedImage, strippedGroup, strippedBoth]
+}
+
+function matchesModel(model, candidates) {
+  if (candidates.includes(model.id) || candidates.includes(model.name) || candidates.includes(model.apiId)) return true
+  return Array.isArray(model.aliases) && model.aliases.some((alias) => candidates.includes(alias))
+}
+
+export function apiIdOf(modelId) {
+  const raw = String(modelId ?? "").trim()
+  if (!raw) return ""
+  const found = MODELS.find((model) => matchesModel(model, keyCandidatesOf(raw)))
   if (found) return found.apiId
-  return raw.includes("::") ? raw.split("::")[0] : raw
+  if (raw.includes("::")) return apiIdOf(raw.split("::")[0])
+  return raw
 }
 
 export function catalogModelOf(modelId) {
   const raw = String(modelId ?? "").trim()
   if (!raw) return null
-  const strippedImage = raw.replace(/-image$/i, "")
-  const strippedGroup = raw.replace(GROUP_SUFFIX, "")
-  const strippedBoth = strippedImage.replace(GROUP_SUFFIX, "")
-  const candidates = [raw, strippedImage, strippedGroup, strippedBoth]
-  return MODELS.find((model) =>
-    candidates.includes(model.id) || candidates.includes(model.name) || candidates.includes(model.apiId),
-  ) ?? null
+  return MODELS.find((model) => matchesModel(model, keyCandidatesOf(raw))) ?? null
+}
+
+/**
+ * Normalize any known request key (public id / display name / apiId / legacy alias)
+ * to the catalog public id. Unknown values are returned trimmed unchanged.
+ */
+export function publicModelIdOf(modelId) {
+  const raw = String(modelId ?? "").trim()
+  if (!raw) return ""
+  const found = catalogModelOf(raw)
+  if (found) return found.id
+  if (raw.includes("::")) return publicModelIdOf(raw.split("::")[0])
+  return raw
 }
 
 /**
@@ -47,11 +63,14 @@ export function equivalentEchoModelSet(requestedModel) {
   }
   add(raw)
   add(apiIdOf(raw))
-  const found = catalogModelOf(raw)
+  const publicId = publicModelIdOf(raw)
+  add(publicId)
+  const found = catalogModelOf(publicId)
   if (found) {
     add(found.id)
     add(found.name)
     add(found.apiId)
+    for (const alias of found.aliases ?? []) add(alias)
     add(apiIdOf(found.id))
     add(apiIdOf(found.name))
   }
@@ -70,7 +89,7 @@ export function staticMediaModelOf(modelId, kind = "") {
   return MODELS.find((model) =>
     model.kind !== "text" &&
     (!wantedKind || model.kind === wantedKind) &&
-    (model.apiId === raw || model.id === raw || model.name === raw || apiIdOf(raw) === model.apiId),
+    (model.apiId === raw || model.id === raw || model.name === raw || (model.aliases ?? []).includes(raw) || apiIdOf(raw) === model.apiId),
   ) ?? null
 }
 
