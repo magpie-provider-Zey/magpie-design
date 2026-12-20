@@ -18,12 +18,17 @@
 
 | 宿主请求 | 上游 | 说明 |
 |---|---|---|
-| `POST /v1/chat/completions` | `https://d.design/api/agent/v1/chat/completions` | Cookie + `x-csrf-token`；`model` 经 `apiId` 映射；`tools`/`tool_choice` 原样转发；成功响应经回显/SSE 修正后返回 |
+| `POST /v1/chat/completions` | `https://d.design/api/agent/v1/chat/completions` | Cookie + `x-csrf-token`；`model` 经 `apiId` 映射；`tools`/`tool_choice` 原样转发；`stream:true` 时强制 `Accept: text/event-stream`；成功响应经回显/SSE 修正后返回 |
 | `POST /v1/images/generations` | `listIntegrateModel/new` + `records/integrateGenerate` + `records/detail` | `size` 归一到模型 `whConfig` 的 ratio/clarity；模型只支持 2K 时自动用 `resolutionConfig.defaultValue`/允许值；返回 `{created, data:[{url}]}` 与 `X-Magpie-Catalog` |
 | `GET /v1/videos/{id}` | `records/detail?publicId=` | `state/status` 映射 `queued` / `in_progress` / `completed` / `failed`，带 `progress` |
 | `GET /v1/videos/{id}/content` | `worksItems[].fileWaterId` 经 `/api/asset/preview` | 返回视频字节与上游 `content-type`（按 idle 超时守卫流），不是 302 |
 | `POST /v1/images/edits` | 不转发 | 明确 400 |
 | 其它未实现端点 | 不转发 | 501 `not_implemented` |
+
+### 聊天请求头
+
+- 请求体 `stream:true` 时，插件在转发前强制设置 `Accept: text/event-stream`；非流式保持入站值不变。
+- 2026-12-20 直连上游实测：`stream:true` 不带这个头时返回 HTTP 200 `application/json` `{"code":"PARSE_ERROR","success":false,"message":"响应解析失败"}`；带上后 `qwen3.8-flash`、`qwen4-max` 返回 `text/event-stream` 并正常出 `data:` 帧。
 
 ## 聊天响应修正（`src/echo-model.mjs` + `src/sse.mjs`）
 
@@ -98,8 +103,8 @@
 
 ## 未验证 / 已知问题
 
-- 2026-12-18 第五轮及后续定点修复改动只在本机单测/mock 上验证（91 项测试 + 127 项 check + 35 项 doctor 全过）；未重载插件、未发真实上游请求。
-  真实 `/api/agent/v1/models` 响应字段名本轮未用真实账号重新核对，按 2026-12-16 摘要与常见字段兼容解析；结构不符时回退静态目录并标 `magpie.fellBack`。账号权限/套餐字段（显式布尔、VIP 等级、effectiveMemberName/teamName）与 `usageMultiplier` 字段也未能实机核对。
+- 2026-12-20：安装目录同步并重载；`node --test "tests/*.test.mjs"` 92 项、`scripts/check.mjs` 127 项、`scripts/doctor.mjs` 35 项通过；直连上游确认 `stream:true` 需要 `Accept: text/event-stream`，并确认 `deepseek-v4.1-flash-1017` 虽在 `/api/agent/v1/models` 标为可用，聊天接口仍回「模型不存在」（非流式 `CE-001`「用户设置的model错误」）；`qwen3.8-flash`、`qwen4-max` 带 Accept 头可正常流式。宿主 3426 的模型暴露仍只有 `deepseek-v4.1-flash-1017`，宿主侧聊天未通过。
+- 2026-12-18 第五轮改动只在本机单测/mock 上验证；当时未重载插件、未发真实上游请求。真实 `/api/agent/v1/models` 响应字段名已在 2026-12-20 用真实账号读回（25 条文本模型，含 `value`/`provider`/`apiProtocol` 等）；账号权限/套餐字段（显式布尔、VIP 等级、effectiveMemberName/teamName）与 `usageMultiplier` 的真实返回未重新核对。
 - 视频参考图/参考视频、图片编辑未实现；其它视频模型未逐一提交（仅实测 `HappyWan` T2V）。
 - `自由灵感模版 (I2I)-image` 已从模型表始终剔除（上游文本生图 400「模型约束不存在」；账号目录返回也不恢复，如上游提供模板参数需改代码再接入）。
 - 宿主并发上限、上游真实换模型/raw id 回显值未实测；回显规则已改为聊天补全响应无条件写回请求公开 id（mock 覆盖）。

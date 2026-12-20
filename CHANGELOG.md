@@ -1,5 +1,21 @@
 # CHANGELOG
 
+## 0.3.7-local.20261220 — 2026-12-20（聊天流式请求补 Accept: text/event-stream；上游 deepseek-v4.1-flash-1017 实测不可用记录）
+
+改了什么：
+- 聊天请求头（`src/hooks.mjs` 的 `chatCompletion`）：请求体 `stream: true` 时强制 `Accept: text/event-stream`，非流式不改。d.design `/api/agent/v1/chat/completions` 在缺这个头时，`stream:true` 会返回 HTTP 200 `{"code":"PARSE_ERROR","success":false,"message":"响应解析失败"}`；2026-12-20 直连上游对照实测：同一条 `qwen3.8-flash` 请求，不带这个头回 `PARSE_ERROR`，带上回 `text/event-stream` 并正常出数据帧。
+- 测试：91 → 92 项；`tests/echo-sse.test.mjs` 新增「loader 聊天请求头：stream:true 强制 Accept text/event-stream，非流式保持原值」，同时断言 Cookie / CSRF 头仍保留。
+- 文档：`README.md`、`docs/protocol.md`、`docs/parity.md`、`NOTICE.md` 同步请求头要求与已知限制；记录 2026-12-20 实测：目录里的 `deepseek-v4.1-flash-1017` 仍被聊天接口拒为「模型不存在」（非流式 `CE-001`「用户设置的model错误」），同路径 `qwen3.8-flash` / `qwen4-max` 带 Accept 头可流式。
+
+怎么验证：
+- `node --test "tests/*.test.mjs"`：92 项通过，0 失败，exit 0；`node scripts/check.mjs` 127 项通过；`node scripts/doctor.mjs` 35 项通过。
+- 安装目录同步后跑同一套测试；插件 loader 用真实账号直连 `qwen3.8-flash`（`stream:true`，`max_tokens:16`，入站 Accept 故意设 `application/json`）返回 `text/event-stream` 并收到数据帧。
+- 证据档位：单元/mock、静态审查、真实上游直连；宿主 3426 全链路只验到 `deepseek-v4.1-flash-1017` 仍被上游拒绝，宿主 3426 未暴露 `qwen3.8-flash`。
+
+未验证：
+- magpie 里堆友只暴露 `deepseek-v4.1-flash-1017` 一个模型，上游聊天接口拒绝它，宿主侧聊天仍未通过；未改 magpie 的模型勾选/路由设置。
+- 宿主 `usage.jsonl` 的 `served` 与真实模型回显未通过 3426 复测。
+
 ## 0.3.7-local.20261218b — 2026-12-18（第五轮复核修复：权限/字段兼容、usage 测试、rate 收紧、config 自定义条目、图片显示名、tag 代理对安全）
 
 改了什么：

@@ -704,6 +704,8 @@ async function chatCompletion({ credential, input, init, ctx }) {
       requestBody = JSON.stringify(parsed)
     } catch {}
   }
+  // d.design 只在 Accept 明确为 text/event-stream 时按 SSE 返回；缺这个头时 stream:true 会回 PARSE_ERROR「响应解析失败」。
+  if (wantsStream) headers.set("accept", "text/event-stream")
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
   const blocked = cooldownResponse(gate)
   if (blocked) return blocked

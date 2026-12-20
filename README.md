@@ -27,7 +27,7 @@
 ### 登录态与请求转发
 
 - 所有请求走 `https://d.design/api/agent/v1`，请求头带 Cookie 和 `x-csrf-token`（取自浏览器 Cookie 的 `XSRF-TOKEN`）。
-- 聊天：`POST /v1/chat/completions` 转发到上游 `/chat/completions`。`model` 先按目录映射为上游 `apiId`（接受公开 id、显示名、`apiId` 和旧公开别名）；`tools`、`tool_choice` 与 `role:"tool"` 结果原样转发；转发前删除 `content-length`。
+- 聊天：`POST /v1/chat/completions` 转发到上游 `/chat/completions`。`model` 先按目录映射为上游 `apiId`（接受公开 id、显示名、`apiId` 和旧公开别名）；`tools`、`tool_choice` 与 `role:"tool"` 结果原样转发；转发前删除 `content-length`。`stream:true` 时强制带 `Accept: text/event-stream`（d.design 缺这个头会回 `PARSE_ERROR`「响应解析失败」；非流式不改）。
 - `POST /v1/images/generations`、`POST /v1/videos`、`GET /v1/videos/{id}`、`GET /v1/videos/{id}/content` 走媒体接口，见下文。
 - 失败关闭：`/v1/images/edits` 明确返回 400；不支持的请求方法返回 405；其它未实现端点返回 501 `not_implemented`。
 - 登录方式只有一个：`浏览器登录`（oauth 形态）。
@@ -213,14 +213,14 @@ magpie plugin login ddesign
 仓库是私有的，本机 git 需要具备对应 GitHub 授权，例如先执行 `gh auth login`。上游 `github:baijiu666/magpie-design` 在 2026-12-17 查询为 404，当前以本地 0.3.7 副本冻结维护。
 
 ```bash
-node --test "tests/*.test.mjs"   # 91 项通过（2026-12-18 本地实测）
+node --test "tests/*.test.mjs"   # 92 项通过（2026-12-20 本地实测）
 node scripts/check.mjs           # 形状 + 语法检查（127 项）
 node scripts/doctor.mjs          # 无凭据、无网络自检（35 项）
 node scripts/probe-live.mjs      # 默认 dry-run；加 --confirm 才经 3426 shim 发最小探测
 ```
 
 - `probe-live.mjs` 默认不发请求；只有加 `--confirm` 才经 `http://127.0.0.1:3426`（本机 shim）发一次最小探测，禁止直连 3425；不读凭据，错误脱敏。
-- 测试文件共 11 个、91 项离线 mock：`contract`、`errors`、`errors-r3`、`echo-sse`、`resilience`、`media`、`quota`、`export-accounts`、`checkin-export-r3`、`model-ids`、`catalog-filter`（公开 id/显示名/apiId 映射、旧别名、rawId/tell 规则、回显归一与 usage 保留、1M 封顶、非上下文 tag 保留与旧上下文片段循环剥离、账号目录过滤/权限字段变体（含 `presentation` 嵌套与 `已下架`）/回退、媒体目录 abort 立即中止回退）。
+- 测试文件共 11 个、92 项离线 mock：`contract`、`errors`、`errors-r3`、`echo-sse`、`resilience`、`media`、`quota`、`export-accounts`、`checkin-export-r3`、`model-ids`、`catalog-filter`（公开 id/显示名/apiId 映射、旧别名、rawId/tell 规则、回显归一与 usage 保留、流式请求头 `Accept: text/event-stream`、1M 封顶、非上下文 tag 保留与旧上下文片段循环剥离、账号目录过滤/权限字段变体（含 `presentation` 嵌套与 `已下架`）/回退、媒体目录 abort 立即中止回退）。
 - CI 在 `.github/workflows/test.yml` 中运行语法检查与 `node --test`。
 
 ## 目录结构
@@ -248,7 +248,7 @@ src/browser-runtime.mjs     启动/回收受控浏览器窗口
 scripts/check.mjs           形状与语法检查（127 项）
 scripts/doctor.mjs          无凭据无网络自检（35 项）
 scripts/probe-live.mjs      经 3426 shim 的最小探测；默认 dry-run
-tests/*.test.mjs            11 个离线 mock 测试文件（91 项）
+tests/*.test.mjs            11 个离线 mock 测试文件（92 项）
 docs/protocol.md            协议细节与模型目录来源
 docs/parity.md              与网页/接口的行为对齐表
 assets/icon.png             README 图标
@@ -258,13 +258,14 @@ NOTICE.md / CHANGELOG.md    来源记录 / 变更记录
 
 ## 已知限制
 
-- **当前真实上游聊天返回 PARSE_ERROR「响应解析失败」**：2026-12-16 20:40 之前的既有记录就是「响应解析失败」；2026-12-17 经 3426 的验收记录显示 `ddesign/qwen3.8-flash` 非流式返回 502 `api_error: 堆友Agent did not stream: 响应解析失败`，流式返回 200 但没有任何事件或正文（0 事件）。2026-12-17 21:48 重启后复测 `ddesign/kimi-k2.7-code` 仍返回 HTTP 200 `application/json` `{"code":"PARSE_ERROR","success":false,"message":"响应解析失败"}`，上游既有问题仍在，**真机聊天未通过**。
-- **回显与公开 id 的实机覆盖**：回显/SSE（聊天响应 model 统一写请求公开 id）与公开模型 id 清理已通过本地单测/mock；但 ddesign 上游当前返回 PARSE_ERROR，回显与 `usage.jsonl` 的 `served` 未能在真机验证。宿主 UI 是否不再显示 rawId/tell 小字、真实 429/403 文案与 `Retry-After`、账号目录真实字段结构、`X-Magpie-Catalog` 宿主是否透出、冷却与并发闸门在真实账号的表现未逐项实测。
+- **上游流式聊天要带 `Accept: text/event-stream`**：2026-12-20 直连 d.design 实测，`/api/agent/v1/chat/completions` 在 `stream:true` 时缺这个头会回 HTTP 200 `{"code":"PARSE_ERROR","success":false,"message":"响应解析失败"}`，带上后 `qwen3.8-flash`、`qwen4-max` 返回正常 `text/event-stream` 流；插件现在在 `stream:true` 时强制该头，非流式不改。2026-12-16 20:40 之后的「响应解析失败」记录与此一致。
+- **当前唯一暴露的 `deepseek-v4.1-flash-1017` 被上游聊天接口拒绝**：2026-12-20 实测 `/api/agent/v1/models` 仍把它列为 `available:true`、`enabled:true`、`apiProtocol:CHAT_COMPLETIONS`，但聊天接口流式回错误事件「模型不存在, 请检查模型名称是否正确」、非流式回 `CE-001`「用户设置的model错误」；同路径 `qwen3.8-flash` / `qwen4-max` 带对 Accept 头正常。模型实验室因此 0 采样、指纹无法评分；等上游把这个模型接好，或在 magpie 里换暴露其他上游可用的模型。
+- **回显与公开 id 的实机覆盖**：回显/SSE（聊天响应 model 统一写请求公开 id）与公开模型 id 清理已通过本地单测/mock 与 2026-12-20 插件 loader 直连 `qwen3.8-flash` 流式实测；宿主 3426 侧因唯一暴露的 `deepseek-v4.1-flash-1017` 被上游拒绝，`usage.jsonl` 的 `served` 与真实模型回显未通过 3426 复测。宿主 UI 是否不再显示 rawId/tell 小字、真实 429/403 文案与 `Retry-After`、账号目录真实字段结构、`X-Magpie-Catalog` 宿主是否透出、冷却与并发闸门在真实账号的表现未逐项实测。
 - **并发**：`package.json` 未声明 `maxConcurrency`（宿主实测值未知，契约测试要求无实测不写）；本地闸门默认每账号 1 个在途请求 + 250ms 间隔。
 - **目录缓存**：账号文本/媒体目录均按 Cookie 哈希缓存 5 分钟 TTL（`DDESIGN_CATALOG_TTL_MS`）；失败/为空/无匹配回退静态可用目录并标 `magpie.fellBack` + `magpie.fellBackWhy`，回退也计入 TTL 缓存避免频繁打上游；媒体目录失败仍按上文 stale 标记兜底。
 - **重试边界**：只在输出前重试（网络错误、首包超时、空流、502/503/504）；429 不自动重试，透传 `Retry-After` 并开启本地冷却；媒体建任务不重试。
 - **403 改写**：上游 403 不再原样透传正文，改为结构化 JSON + 中文 `hint`（有意偏离）。
-- **模型回显**：聊天补全 JSON/SSE 的顶层 `model` 统一改写为请求对应的公开 id（未知 raw id、真实换模型、缺失 model 都写请求公开 id）；无 choices 且无 model 的 HTTP 200 业务错误原样透传；真机因上游 PARSE_ERROR 未能验证回显。
+- **模型回显**：聊天补全 JSON/SSE 的顶层 `model` 统一改写为请求对应的公开 id（未知 raw id、真实换模型、缺失 model 都写请求公开 id）；无 choices 且无 model 的 HTTP 200 业务错误原样透传；真机经 3426 的回显仍受上游模型限制未复测（插件 loader 直连 `qwen3.8-flash` 已见流式响应）。
 - **模型 id**：文本 6 个公开 id 已改干净 slug（`kimi-k2.7-code`、`minimax-m3`、`claude-sonnet-5-bedrock`、`claude-sonnet-5-vertex`、`deepseek-v4-flash-0731`、`gemini-3-pro-preview`），`apiId` 保留上游真实 id；旧公开 id 仍可作请求别名，宿主 UI 是否不再显示 rawId/tell 小字未逐项目检。
 - **账号可用性字段**：上游 `/api/agent/v1/models` 的真实响应字段名沿用 2026-12-16 记录的 `value` / `maxContextLength` / `maxOutputLength` / `costInput` / `costOutput` / `toolCall` / `inputModalities` / `supportsTemperature` 等，另兼容 `visible` / `enable` / `accessible` / `enabled` / `status` / `vipOnly` 等常见字段（含 `"FALSE"` / `"TRUE"` 大小写与 `status:"DELETED"`）；本轮未用真实账号重新探测响应，结构变化时按无匹配回退静态目录并标记原因。账号权限字段同样未能用真实账号核对，泛化 `teamName` 不判付费，`rate` 只认真实 `usageMultiplier`。
 - **媒体**：视频参考图/参考视频、图片编辑未接；`自由灵感模版 (I2I)-image` 已从模型表始终剔除（上游文本生图返回 400「模型约束不存在」，账号目录返回也不恢复）；视频只实测过 `HappyWan` 文生视频，其它 18 个视频模型未逐一实调；模型未逐一实调。

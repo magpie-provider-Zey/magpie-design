@@ -213,6 +213,39 @@ test("loader 聊天流式：跨 chunk 改写并补 [DONE]，idle 后仍保留模
   assert.equal(text.includes("Claude Sonnet 5"), false)
 })
 
+test("loader 聊天请求头：stream:true 强制 Accept text/event-stream，非流式保持原值", async () => {
+  const seen = []
+  const loader = await loaderHook()(async () => AUTH)
+  const sseResponse = await withFetch(async (url, init) => {
+    seen.push(new Headers(init.headers))
+    return new Response(chunkedStream([
+      "data: {\"model\":\"claude-sonnet-5\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+      "data: [DONE]\n\n",
+    ]), { status: 200, headers: { "content-type": "text/event-stream" } })
+  }, () => loader.fetch("https://d.design/api/agent/v1/chat/completions", {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ model: "claude-sonnet-5", stream: true, messages: [] }),
+  }))
+  assert.equal(sseResponse.status, 200)
+  assert.match(await sseResponse.text(), /"content":"hi"/)
+  assert.equal(seen[0]?.get("accept"), "text/event-stream")
+  assert.equal(seen[0]?.get("cookie"), "a=1")
+  assert.equal(seen[0]?.get("x-csrf-token"), "c=2")
+
+  const loader2 = await loaderHook()(async () => AUTH)
+  const plain = await withFetch(async (url, init) => {
+    seen.push(new Headers(init.headers))
+    return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), { status: 200, headers: { "content-type": "application/json" } })
+  }, () => loader2.fetch("https://d.design/api/agent/v1/chat/completions", {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ model: "claude-sonnet-5", stream: false, messages: [] }),
+  }))
+  assert.equal(plain.status, 200)
+  assert.equal(seen[1]?.get("accept"), "application/json")
+})
+
 test("usage 字段不改动：非流式 JSON 与 SSE 仅 usage 帧（choices:[] + usage）", async () => {
   const usage = {
     prompt_tokens: 12,
