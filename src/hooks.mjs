@@ -22,6 +22,7 @@ import {
   staticMediaModelOf,
 } from "./catalog.mjs"
 import { rewriteJsonText, rewriteSseStream } from "./echo-model.mjs"
+import { sanitizeTools } from "./tool-schema.mjs"
 import { createRequestGate } from "./gate.mjs"
 import {
   DEFAULT_FIRST_PACKET_TIMEOUT_MS,
@@ -701,6 +702,8 @@ async function chatCompletion({ credential, input, init, ctx }) {
         parsed.model = apiIdOf(parsed.model)
       }
       wantsStream = parsed?.stream === true
+      // d.design 对 draft 2020-12 的 $defs/$ref/可空 type 数组直接回空 HTTP 500；发上游前降成经典 JSON Schema。
+      if (Array.isArray(parsed?.tools)) parsed.tools = sanitizeTools(parsed.tools)
       requestBody = JSON.stringify(parsed)
     } catch {}
   }

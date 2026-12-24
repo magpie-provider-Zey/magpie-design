@@ -1,5 +1,28 @@
 # CHANGELOG
 
+## 0.3.7-local.20261224 — 2026-12-24（吸收上游 0.3.8 流式 finish_reason 守卫与 0.3.9 工具 schema 降级；下线 deepseek-v4.1-flash-1017）
+
+改了什么：
+- `src/echo-model.mjs`：新增 `createFinishReasonGuard(requestedModel)` 与 `carriesToolCall`。按 choice `index` 跟踪流里是否出现过非空 `finish_reason` 与 `tool_calls`/`function_call` 增量；`closing()` 只列出仍缺 `finish_reason` 的 choice，合成一帧 `chat.completion.chunk`（沿用上游 `id`/`created`/`model`，`delta:{}`，见过工具增量写 `tool_calls`，否则 `stop`）。`rewriteSseStream` 把守卫作为 `finishGuard` 传给 `transformSseStream`。
+- `src/sse.mjs`：`transformSseStream` 新增可选 `finishGuard`；`flushEvent` 在 `data:` 经 `transformPayload` 后调用 `finishGuard.observe(next)`（坏帧 try/catch 吞掉，不影响转发）；`emitClosingChunk` 只在两条干净结束路径调用——显式 `[DONE]` 之前、以及 `ensureDone && sawData && !sawDone` 的 EOF 补 `[DONE]` 之前；沿用已探测的 `newline`（LF/CRLF）。未传 `finishGuard` 时行为与原实现一致；中途断流/空闲超时走 `controller.error`，`flush` 不执行，不伪造结束帧。
+- `src/tool-schema.mjs`（新）：`sanitizeTools(tools)` 把 `function.parameters` 降级为经典 JSON Schema。内联本地 `$ref`（`#/...`，`~1`/`~0` 解码，兄弟键覆盖目标，深度上限 30），丢弃 `$schema`/`$defs`/`definitions`/`$id`/`$comment`/`title`/`default`/`examples`/`format`/`not`/`if`/`then`/`else`/`dependentRequired`/`dependentSchemas`/`patternProperties`/`propertyNames`/`contains`/`minContains`/`maxContains`/`deprecated`/`readOnly`/`writeOnly`/`contentMediaType`/`contentEncoding`；可空 `type` 数组取首个非 `null` 类型；`anyOf`/`oneOf`/`allOf` 去 `type:"null"` 分支后 sanitize，`allOf` 合并 `properties`/`required`，单分支上提，多分支保留；递归 `properties`/`items`/`additionalProperties`/`additionalItems`。不改原对象；非数组、非 function 条目、无 `parameters` 的原样返回同一引用。
+- `src/hooks.mjs`：`chatCompletion` 解析请求体后，若 `Array.isArray(parsed.tools)` 先 `parsed.tools = sanitizeTools(parsed.tools)` 再序列化发上游（流式/非流式共用；重试复用同一 body；`tool_choice`/`messages` 不动）。
+- `src/catalog.mjs`：`KNOWN_UNAVAILABLE_MODEL_IDS` / `KNOWN_UNAVAILABLE_API_IDS` 加入 `deepseek-v4.1-flash-1017`（上游聊天接口实测 400「模型不存在」/ `CE-001`）；静态可用目录 50 → 49（24 文本 + 6 图片 + 19 视频）；`configHook` 不再复活该条目。
+- `tests/`：新增 `tests/tool-schema.test.mjs`（上游 3 项 + 循环/外部 `$ref` + loader 发送前降级、保留 `tool_choice`、不改原对象）；`tests/echo-sse.test.mjs` 新增 finish_reason 守卫 4 项（干净 EOF/已有 `[DONE]`、`tool_calls` 与已声明不重写、纯 usage 不补、多 choice 只补缺失 index 且 CRLF 沿用）并更新 loader usage-only 断言 2 → 3 帧；`tests/resilience.test.mjs` 中途断流断言不出现 `finish_reason`；`tests/catalog-filter.test.mjs` 计数 50 → 49 并断言 1017 不列。
+- `scripts/check.mjs`、`scripts/doctor.mjs`：静态可用 49（24 文本 + 6 图片 + 19 视频）；README 计数文案同步。`README.md`、`docs/protocol.md`、`docs/parity.md`、`NOTICE.md` 同步。
+
+怎么验证：
+- `node --test`：101 项通过，0 失败；`node scripts/check.mjs`：通过 130 · 失败 0；`node scripts/doctor.mjs`：通过 35 · 失败 0。
+- `magpie plugin off/on` 重载成功（`plugin list` 显示 `ddesign (堆友Agent, 49 models)`）。
+- 3426 实发：`ddesign/gpt-5.6-sol` 非流式 HTTP 200、content `OK`、`finish_reason: stop`、`model` 回显 `ddesign/gpt-5.6-sol`；流式 HTTP 200，收到 content 帧、上游自带 `finish_reason: stop` 帧与 `[DONE]`（未触发补帧）。
+- 3426 实发其它模型回归现状：`gpt-6.1-sol` / `qwen3.8-flash` / `qwen3.8-max` / `qwen4-max` / `qwen3.7-max` / `gemini-3.5-flash` 上游回 429「Nano banana pro该场景总额度已消耗完」；`glm-5.2` / `kimi-k2.6` / `deepseek-v4-pro` 上游回 400「模型不存在」；`claude-sonnet-5` 上游回 400「系统资源不足」；`kimi-k2.7-code` 上游回 400「您没有当前模型的权限」。均为上游账号侧限制，非插件报错。
+- 改后 `published-repos.json`、`STATE.md` 同步 head/commits。
+
+未验证：
+- 未在真实 d.design 上游重放带 draft 2020-12 工具的长工具请求（上游 0.3.9 记录 148 工具场景由上游作者实测）；本地只做单测与 loader mock。
+- 未在真实上游流式响应里观测到缺 `finish_reason` 时合成帧被宿主接受（只做单测与 loader mock；3426 的 `gpt-5.6-sol` 流式上游自带 `finish_reason`）；若上游中途干净 EOF 但内容未完，补 `stop` 只解决协议报错、不保证内容完整。
+- 外部 URL `$ref`、超深/循环 `$ref` 仅单测覆盖到截断为空对象。
+
 ## 0.3.7-local.20261220 — 2026-12-20（聊天流式请求补 Accept: text/event-stream；上游 deepseek-v4.1-flash-1017 实测不可用记录）
 
 改了什么：

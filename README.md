@@ -4,7 +4,7 @@
 
 # 堆友Agent for magpie
 
-### 浏览器 Cookie 登录一次，内置静态模型目录（25 文本、6 图片、19 视频）、堆豆余额和每日签到一起接进 magpie；实际以账号目录为准。
+### 浏览器 Cookie 登录一次，内置静态模型目录（24 文本、6 图片、19 视频）、堆豆余额和每日签到一起接进 magpie；实际以账号目录为准。
 
 [![version](https://img.shields.io/badge/version-0.3.7-111111)](CHANGELOG.md)
 [![channel](https://img.shields.io/badge/channel-d.design-2f81f7)](#通道与能力)
@@ -27,7 +27,7 @@
 ### 登录态与请求转发
 
 - 所有请求走 `https://d.design/api/agent/v1`，请求头带 Cookie 和 `x-csrf-token`（取自浏览器 Cookie 的 `XSRF-TOKEN`）。
-- 聊天：`POST /v1/chat/completions` 转发到上游 `/chat/completions`。`model` 先按目录映射为上游 `apiId`（接受公开 id、显示名、`apiId` 和旧公开别名）；`tools`、`tool_choice` 与 `role:"tool"` 结果原样转发；转发前删除 `content-length`。`stream:true` 时强制带 `Accept: text/event-stream`（d.design 缺这个头会回 `PARSE_ERROR`「响应解析失败」；非流式不改）。
+- 聊天：`POST /v1/chat/completions` 转发到上游 `/chat/completions`。`model` 先按目录映射为上游 `apiId`（接受公开 id、显示名、`apiId` 和旧公开别名）；`tools`、`tool_choice` 与 `role:"tool"` 结果原样转发；转发前删除 `content-length`。`stream:true` 时强制带 `Accept: text/event-stream`（d.design 缺这个头会回 `PARSE_ERROR`「响应解析失败」；非流式不改）。上游工具 `function.parameters` 是 draft 2020-12 形态（`$defs`/`$ref`、`$schema`、可空 `type` 数组等）时，发上游前降成经典 JSON Schema（内联本地 `$ref`、丢弃扩展关键字、`["T","null"]` 取 `T`、合并 `allOf`、单分支 `anyOf`/`oneOf` 上提），保留工具名、描述、`properties`、`required`、`enum` 与数值/字符串约束，不改调用方原始请求。
 - `POST /v1/images/generations`、`POST /v1/videos`、`GET /v1/videos/{id}`、`GET /v1/videos/{id}/content` 走媒体接口，见下文。
 - 失败关闭：`/v1/images/edits` 明确返回 400；不支持的请求方法返回 405；其它未实现端点返回 501 `not_implemented`。
 - 登录方式只有一个：`浏览器登录`（oauth 形态）。
@@ -37,6 +37,7 @@
 - **model 回显**：聊天补全响应（流式与非流式）的顶层 `model` 统一改写为请求对应的公开模型 id：目录公开 id、显示名、`apiId`、旧公开别名、未知上游 raw id、真实换模型值以及缺失 `model` 的聊天帧都会写成请求的公开 id（无 choices 且无 model 的 HTTP 200 业务错误不注入 model）。请求传公开 id、旧别名或 gateway 传 `apiId`（如 `moonshot/kimi-k2.7-code` → `kimi-k2.7-code`）结果相同；上游 raw id 不外泄，宿主 `served` 与请求模型一致。`usage` 字段不改动（含 SSE 仅 usage 帧 `choices:[]` + `usage`）。
 - **reasoning 双写**：`choices[].message`、`choices[].delta` 与根对象的 `reasoning_content` ↔ `reasoning` 互为副本；两边都有不同值时保持原文不动。
 - **SSE**：逐行解析、跨 chunk 缓冲，原样保留 LF / CRLF 与空行；连续 `data:` 行按 SSE 规范以 `\n` 拼接；`[DONE]` 后停止转发后续事件；已转发过数据事件但流内缺 `[DONE]` 时在流结束时补 `data: [DONE]`（沿用换行风格），空流不补。改写过的帧压成单行 `data: <json>`，未改写的帧逐行原样输出；注释行、`event:` 等非 data 行保留；坏帧输出 error 事件。
+- **finish_reason 守卫**：按 choice `index` 跟踪是否出现过非空 `finish_reason`；流在 `[DONE]` 或干净 EOF 结束时，若仍有 choice 缺 `finish_reason`，在 `[DONE]` 之前补一帧合成结束 chunk（沿用上游 `id`/`created`，`model` 写请求公开 id，`delta:{}`；见过 `tool_calls`/`function_call` 增量写 `tool_calls`，否则写 `stop`）。上游已声明 `finish_reason` 的不重写、不重复补；`choices:[]` 的 usage-only 帧、只有注释或空流不补；中途断流/超时照常报错，不伪造结束帧。
 - 非流式 JSON 同样应用回显与双写；改写后删除旧的 `content-length`，流式另删 `content-encoding`。
 
 ### 超时、重试与并发闸门
@@ -80,13 +81,13 @@
 
 - 有登录 Cookie 时以账号目录返回为准；无登录、读取失败或无匹配时回退内置静态目录；宿主最终暴露哪些模型由宿主的勾选与隐藏设置决定。文本上游目录为 `GET /api/agent/v1/models`，媒体上游目录为 `POST /api/v1/aigc/model/listIntegrateModel/new`（按 `publicId` 去重）；`src/context.mjs` 保存静态原始条目与上下文值。
 - **账号过滤**：`provider.models(provider, { auth })` 有登录 Cookie 时按账号目录过滤：文本 `GET /api/agent/v1/models`、媒体 `POST /api/v1/aigc/model/listIntegrateModel/new`；只保留账号目录返回、未被 `visible:false` / `enable:false` / `enabled:false` / `accessible:false` / `hidden:true` / `status:DELETED` / `已下架` 等字段（大小写与布尔字符串兼容；`status`/`state`/`permission`/`access`/`accessStatus` 同时检查顶层与 `presentation` 嵌套对象）标记隐藏/禁用且符合套餐字段的条目，图片条目还要求带可用的 `imageGenConstraint.extra.whConfig` 约束；目录返回 `maxContextLength` / `maxOutputLength` / `costInput` / `costOutput` / `usageMultiplier` / `free` 时覆盖静态值，读不到就不猜；`rate` 只认 `usageMultiplier`（顶层或 `presentation.usageMultiplier`），不接受 `rate` / `coefficient` / `multiplier` 猜测；`free` 只认显式 `true`。账号套餐判定（`accountEntitlementsOf`）优先显式布尔、VIP 等级与 `effectiveMemberName`；存在 `effectiveMemberName` 时忽略 `teamName`，泛化团队名（如 `设计团队`）不算付费。
-- **保守剔除**：`自由灵感模版 (I2I)-image`（`zi_you_ling_gan`，文本生图上游 400「模型约束不存在」）不列在模型表；默认静态可用目录为 50 个可用模型（25 文本 + 6 图片 + 19 视频）。账号目录中不存在的条目不列，例如账号 `/models` 未返回 `GPT-6.1 Sol` 时该条目不列。
+- **保守剔除**：`自由灵感模版 (I2I)-image`（`zi_you_ling_gan`，文本生图上游 400「模型约束不存在」）与 `deepseek-v4.1-flash-1017`（上游聊天接口实测 400「模型不存在」/ `CE-001`）不列在模型表；默认静态可用目录为 49 个可用模型（24 文本 + 6 图片 + 19 视频）。账号目录中不存在的条目不列，例如账号 `/models` 未返回 `GPT-6.1 Sol` 时该条目不列。
 - **缓存与回退**：账号目录按 Cookie 的 SHA-256 短哈希为键缓存，TTL 5 分钟（`DDESIGN_CATALOG_TTL_MS`）+ single-flight；目录读取失败/为空/与本地目录无匹配时回退静态可用目录（非空），并带 `Symbol.for("magpie.fellBack") = true` 与 `Symbol.for("magpie.fellBackWhy")` 原因；无登录时不打上游、返回静态目录且不标回退；宿主传入的 abort signal 会传到文本与媒体目录请求，abort 时挂起的媒体请求立即中止并回退静态目录（不等 30 秒超时）。
 - **上下文与 tag**：真实上下文 `>= 1,000,000` 的文本模型统一写 `limit.context = 1,000,000`（前端 `ctxShort` 显示 1M，不写 1,048,576 / 1,050,000 / 1,178,000 以免变成 1.0M/1.1M/1.2M），不写上下文 `tag`；若已有非上下文 tag，剥离所有旧上下文片段（`1M` / `256K` / `上下文` 等，如 `1M+beta` → `beta`、`1M+256K·beta` → `beta`）后保留原 tag；`< 1,000,000` 的模型保留真实 `limit.context`，并写 `tag = Math.round(context/1000) + "K"`（如 `991K`、`262K`、`256K`、`200K`）；循环剥离已有 tag 里的所有旧上下文 token（如 `256K·beta`、`上下文·229K`）后再优先合并为紧凑形式 `上下文·原tag`（如 `256K·beta` → `262K·beta`），不重复残留，并按代码点截断到 ≤16 字，避免拆开代理对（emoji 等）。
 - **文本公开 id**：文本模型对外 id 为干净 slug，显示名字母数字包含 id 字母数字且全目录不重名（避免宿主前端 rawId/tell 规则露出原始 id 小字）；上游真实 id 保留在 `apiId` / `api.id`（如 `kimi-k2.7-code` → `moonshot/kimi-k2.7-code`）。旧公开 id（`moonshot/kimi-k2.7-code`、`MiniMax/MiniMax-M3`、`bedrock/claude-sonnet-5`、`vertex/claude-sonnet-5`）只作请求别名兼容，不列在模型表里；能力、上下文、输出、费用等元数据不变。
 - 堆豆成本（上游目录 `pointRule`）：图片 10 / 25 / 60 堆豆；视频 14–90 堆豆（最低 `HappyWan` I2V 14）。插件不把堆豆写进 `cost`（宿主 `cost` 是 USD/百万 token）。
 
-### 文本（25）
+### 文本（24）
 
 | 模型 id | 显示名 | 上下文（limit.context） | tag | 输出 | reasoning | tools | vision | video 输入 | cost（USD/百万 token） |
 |---|---|---:|---|---:|---|---|---|---|---|
@@ -114,7 +115,6 @@
 | `claude_sonnet4_5` | Claude Sonnet 4.5 | 200000 | 200K | 64000 | 是 | 是 | 是 | 否 | 3 / 15 |
 | `gemini-3-pro-preview` | Gemini 3 Pro Preview | 256000 | 256K | 65536 | 是 | 是 | 是 | 是 | 1.25 / 10 |
 | `gpt-6.1-sol` | GPT-6.1 Sol | 1000000（原始 1050000） | — | 128000 | 否 | 是 | 是 | 否 | — |
-| `deepseek-v4.1-flash-1017` | — | 1000000 | — | 364000 | 否 | 是 | 是 | 否 | — |
 
 ### 图片（6，均为 I2I）
 
@@ -219,7 +219,7 @@ node scripts/probe-live.mjs      # 默认 dry-run；加 --confirm 才经 3426 sh
 ```
 
 - `probe-live.mjs` 默认不发请求；只有加 `--confirm` 才经 `http://127.0.0.1:3426`（本机 shim）发一次最小探测，禁止直连 3425；不读凭据，错误脱敏。
-- 离线 mock 测试覆盖：`contract`、`errors`、`errors-r3`、`echo-sse`、`resilience`、`media`、`quota`、`export-accounts`、`checkin-export-r3`、`model-ids`、`catalog-filter`（公开 id/显示名/apiId 映射、旧别名、rawId/tell 规则、回显归一与 usage 保留、流式请求头 `Accept: text/event-stream`、1M 封顶、非上下文 tag 保留与旧上下文片段循环剥离、账号目录过滤/权限字段变体（含 `presentation` 嵌套与 `已下架`）/回退、媒体目录 abort 立即中止回退）。
+- 离线 mock 测试覆盖：`contract`、`errors`、`errors-r3`、`echo-sse`、`resilience`、`media`、`quota`、`export-accounts`、`checkin-export-r3`、`model-ids`、`catalog-filter`、`tool-schema`（公开 id/显示名/apiId 映射、旧别名、rawId/tell 规则、回显归一与 usage 保留、流式请求头 `Accept: text/event-stream`、1M 封顶、非上下文 tag 保留与旧上下文片段循环剥离、账号目录过滤/权限字段变体（含 `presentation` 嵌套与 `已下架`）/回退、媒体目录 abort 立即中止回退）。
 - CI 在 `.github/workflows/test.yml` 中运行语法检查与 `node --test`。
 
 ## 目录结构
@@ -265,7 +265,7 @@ NOTICE.md / CHANGELOG.md    来源记录 / 变更记录
 - **模型回显**：聊天补全 JSON/SSE 的顶层 `model` 统一改写为请求对应的公开 id（未知 raw id、真实换模型、缺失 model 均写请求公开 id）；无 choices 且无 model 的 HTTP 200 业务错误原样透传。
 - **模型 id**：文本公开 id（`kimi-k2.7-code`、`minimax-m3`、`claude-sonnet-5-bedrock`、`claude-sonnet-5-vertex`、`deepseek-v4-flash-0731`、`gemini-3-pro-preview`）使用干净 slug，`apiId` 保留上游真实 id；旧公开 id 作为请求别名兼容。
 - **账号可用性字段**：`/api/agent/v1/models` 响应解析覆盖 `value` / `maxContextLength` / `maxOutputLength` / `costInput` / `costOutput` / `toolCall` / `inputModalities` / `supportsTemperature` 等，并兼容 `visible` / `enable` / `accessible` / `enabled` / `status` / `vipOnly` 等常见字段（含 `"FALSE"` / `"TRUE"` 大小写与 `status:"DELETED"`）；结构变化导致无匹配时回退静态目录并标记原因。账号权限判定中，泛化 `teamName` 不判付费，`rate` 只认 `usageMultiplier`。
-- **媒体**：视频参考图/参考视频、图片编辑未接；`自由灵感模版 (I2I)-image` 从模型表始终剔除（上游文本生图返回 400「模型约束不存在」，账号目录返回也不恢复）。
+- **媒体**：视频参考图/参考视频、图片编辑未接；`自由灵感模版 (I2I)-image` 与 `deepseek-v4.1-flash-1017` 从模型表始终剔除（前者上游文本生图返回 400「模型约束不存在」，后者上游聊天接口实测 400「模型不存在」/ `CE-001`；账号目录返回也不恢复）。
 - **签到**：默认只领每日签到；其余任务需 `checkinClaimTasks` 或 `DDESIGN_CHECKIN_CLAIM_TASKS` 开关；captcha 如实报告不代解。
 - **导出账号**：默认导出明文凭据到 `~/Downloads`（二次确认、`0600`、Windows ACL 提示）；可用 `exportRedact` 或 `DDESIGN_EXPORT_REDACT=1` 导出脱敏副本。
 - **登录**：只支持浏览器 Cookie 登录，没有 API Key 或令牌登录，也没有自动续期；Cookie 失效要重新走浏览器登录。

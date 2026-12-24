@@ -8,8 +8,8 @@ const GROUP_SUFFIX = /\s*\((?:V2V\/I2V|I2V\/V2V|V2V|I2V|I2I)\)$/i
 export const DEFAULT_CATALOG_TTL_MS = 5 * 60_000
 export const ONE_MILLION = 1_000_000
 export const MODEL_TAG_MAX = 16
-export const KNOWN_UNAVAILABLE_MODEL_IDS = Object.freeze(["自由灵感模版 (I2I)-image"])
-const KNOWN_UNAVAILABLE_API_IDS = Object.freeze(["zi_you_ling_gan"])
+export const KNOWN_UNAVAILABLE_MODEL_IDS = Object.freeze(["自由灵感模版 (I2I)-image", "deepseek-v4.1-flash-1017"])
+const KNOWN_UNAVAILABLE_API_IDS = Object.freeze(["zi_you_ling_gan", "deepseek-v4.1-flash-1017"])
 
 export function idKeyOf(value) {
   return String(value ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "")

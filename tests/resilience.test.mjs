@@ -395,6 +395,7 @@ test("流式已输出后不再重试：中途断流直接报错，后续请求�
     assert.ok(caught, "断流应向上抛出")
     assert.match(seen, /"content":"first"/)
     assert.equal(calls, 1)
+    assert.equal(seen.includes('"finish_reason"'), false, "中途断流不得伪造正常结束帧")
   })
 })
 

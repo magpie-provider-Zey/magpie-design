@@ -1,11 +1,12 @@
 // Line-preserving SSE stream transform.
 // Buffers split lines across chunks, keeps LF/CRLF and blank lines, joins multi-line
 // `data:` payloads per the SSE spec, stops reading after [DONE], and appends a missing
-// [DONE] once any data event has been forwarded.
+// [DONE] once any data event has been forwarded. An optional finishGuard may add a
+// closing chat chunk with finish_reason before the stream is ended.
 
 const encoder = new TextEncoder()
 
-export function transformSseStream(body, transformPayload, { ensureDone = true } = {}) {
+export function transformSseStream(body, transformPayload, { ensureDone = true, finishGuard = null } = {}) {
   const decoder = new TextDecoder()
   let buffer = ""
   let pending = []
@@ -15,6 +16,19 @@ export function transformSseStream(body, transformPayload, { ensureDone = true }
   let stopped = false
 
   const emit = (controller, text, ending) => controller.enqueue(encoder.encode(text + ending))
+
+  function emitClosingChunk(controller) {
+    if (!finishGuard || typeof finishGuard.closing !== "function") return
+    let closing = ""
+    try {
+      closing = finishGuard.closing()
+    } catch {
+      closing = ""
+    }
+    if (typeof closing !== "string" || !closing) return
+    emit(controller, `data: ${closing}`, newline)
+    emit(controller, "", newline)
+  }
 
   function flushEvent(controller) {
     if (pending.length === 0) return
@@ -31,6 +45,7 @@ export function transformSseStream(body, transformPayload, { ensureDone = true }
     if (trimmed === "[DONE]") {
       sawDone = true
       stopped = true
+      emitClosingChunk(controller)
       for (const line of lines) emit(controller, line.text, line.ending || newline)
       return
     }
@@ -41,6 +56,13 @@ export function transformSseStream(body, transformPayload, { ensureDone = true }
       if (typeof transformed === "string") next = transformed
     } catch {
       next = joined
+    }
+    if (finishGuard && typeof finishGuard.observe === "function") {
+      try {
+        finishGuard.observe(next)
+      } catch {
+        // Observing a malformed chunk must never break the relay.
+      }
     }
     if (next === joined) {
       for (const line of lines) emit(controller, line.text, line.ending || newline)
@@ -98,6 +120,7 @@ export function transformSseStream(body, transformPayload, { ensureDone = true }
         }
         if (stopped) return
         if (ensureDone && sawData && !sawDone) {
+          emitClosingChunk(controller)
           emit(controller, "data: [DONE]", newline)
           emit(controller, "", newline)
         }

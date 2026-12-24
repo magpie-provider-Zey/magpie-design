@@ -196,9 +196,9 @@ if (contextModule) {
     const imageEntries = entryList.filter(([, entry]) => entry.capabilities?.output?.image)
     const videoEntries = entryList.filter(([, entry]) => entry.capabilities?.output?.video)
     expect(
-      entryList.length === 50 && textEntries.length === 25 && imageEntries.length === 6 && videoEntries.length === 19,
-      `provider.models 列出 50 个可用模型（文本 ${textEntries.length} / 图片 ${imageEntries.length} / 视频 ${videoEntries.length}）`,
-      "25 文本 + 6 图片 + 19 视频（已知不可用项已剔除）",
+      entryList.length === 49 && textEntries.length === 24 && imageEntries.length === 6 && videoEntries.length === 19,
+      `provider.models 列出 49 个可用模型（文本 ${textEntries.length} / 图片 ${imageEntries.length} / 视频 ${videoEntries.length}）`,
+      "24 文本 + 6 图片 + 19 视频（已知不可用项与已下线项已剔除）",
     )
     expect(entries["自由灵感模版 (I2I)-image"] === undefined, "已知不可用的自由灵感模版不列在模型表", "上游 400 模型约束不存在")
     const cappedOk = textEntries.every(([, entry]) => entry.limit.context < 1_000_000 || entry.limit.context === 1_000_000)
@@ -243,7 +243,7 @@ if (contextModule) {
 
 const readmeText = readFileSync(join(ROOT, "README.md"), "utf8")
 expect(readmeText.includes("51") && readmeText.includes("magpie-design"), "README 写明上游快照 51 模型与包名", "README 未同步")
-expect(readmeText.includes("50 个可用模型") && readmeText.includes("1,000,000") && readmeText.includes("991K"), "README 写明 50 可用模型、1M 封顶与 K tag", "README 未同步上下文/tag")
+expect(readmeText.includes("49 个可用模型") && readmeText.includes("1,000,000") && readmeText.includes("991K"), "README 写明 49 可用模型、1M 封顶与 K tag", "README 未同步上下文/tag")
 expect(textModelIds.every(([id, name]) => readmeText.includes("`" + id + "`") && readmeText.includes(name)), "README 模型表同步 6 个清理模型", "README 未同步公开 id 或显示名")
 expect(existsSync(join(ROOT, "NOTICE.md")) && readFileSync(join(ROOT, "NOTICE.md"), "utf8").includes("NOTICE"), "NOTICE.md 存在且含标题", "NOTICE")
 const probeText = readFileSync(join(ROOT, "scripts", "probe-live.mjs"), "utf8")

@@ -294,9 +294,92 @@ test("loader 聊天流式：usage-only 帧（choices:[]+usage）改写 model 且
     }))
   const text = await response.text()
   const frames = text.split("\n").filter((line) => line.startsWith("data: {")).map((line) => JSON.parse(line.slice(6)))
-  assert.equal(frames.length, 2)
+  assert.equal(frames.length, 3)
   assert.equal(frames.every((frame) => frame.model === "kimi-k2.7-code"), true)
   assert.deepEqual(frames[1].choices, [])
   assert.deepEqual(frames[1].usage, usage, "loader 流式 usage 帧 usage 原样保留")
+  assert.deepEqual(frames[2].choices, [{ index: 0, delta: {}, finish_reason: "stop" }], "缺 finish_reason 时在 [DONE] 前补结束帧")
   assert.equal(text.includes("moonshot/kimi-k2.7-code"), false, "不泄漏上游 raw id")
+})
+
+test("SSE 缺 finish_reason：干净 EOF 或已有 [DONE] 时都在 [DONE] 前补合成结束帧", async () => {
+  const content = JSON.stringify({
+    id: "chatcmpl-finish-1",
+    object: "chat.completion.chunk",
+    created: 1700000000,
+    model: "Claude Sonnet 5",
+    choices: [{ index: 0, delta: { content: "hi" } }],
+  })
+  for (const input of [`data: ${content}\n\n`, `data: ${content}\n\ndata: [DONE]\n\n`]) {
+    const out = await new Response(rewriteSseStream(chunkedStream([input]), "claude-sonnet-5")).text()
+    const frames = out.split(/\r?\n/).filter((line) => line.startsWith("data: {")).map((line) => JSON.parse(line.slice(6)))
+    assert.equal(frames.length, 2)
+    assert.equal(frames[0].choices[0].finish_reason, undefined)
+    const closing = frames[1]
+    assert.equal(closing.id, "chatcmpl-finish-1")
+    assert.equal(closing.object, "chat.completion.chunk")
+    assert.equal(closing.created, 1700000000)
+    assert.equal(closing.model, "claude-sonnet-5")
+    assert.deepEqual(closing.choices, [{ index: 0, delta: {}, finish_reason: "stop" }])
+    assert.ok(out.endsWith("data: [DONE]\n\n"))
+    assert.ok(out.indexOf('"finish_reason":"stop"') < out.indexOf("data: [DONE]"))
+  }
+})
+
+test("SSE 合成结束帧：tool_calls 增量补 tool_calls，已有 finish_reason 不重复补", async () => {
+  const tool = JSON.stringify({
+    id: "chatcmpl-tool",
+    object: "chat.completion.chunk",
+    created: 1700000001,
+    model: "claude-sonnet-5",
+    choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "get_weather", arguments: "{}" } }] } }],
+  })
+  const toolOut = await new Response(rewriteSseStream(chunkedStream([`data: ${tool}\n\n`]), "claude-sonnet-5")).text()
+  const toolFrames = toolOut.split(/\r?\n/).filter((line) => line.startsWith("data: {")).map((line) => JSON.parse(line.slice(6)))
+  assert.equal(toolFrames.length, 2)
+  assert.equal(toolFrames[0].choices[0].finish_reason, undefined)
+  assert.equal(toolFrames[1].choices[0].finish_reason, "tool_calls")
+
+  const finished = JSON.stringify({
+    id: "chatcmpl-tool",
+    object: "chat.completion.chunk",
+    created: 1700000001,
+    model: "claude-sonnet-5",
+    choices: [{ index: 0, delta: {}, finish_reason: "length" }],
+  })
+  const doneOut = await new Response(rewriteSseStream(chunkedStream([`data: ${tool}\n\ndata: ${finished}\n\ndata: [DONE]\n\n`]), "claude-sonnet-5")).text()
+  const doneFrames = doneOut.split(/\r?\n/).filter((line) => line.startsWith("data: {")).map((line) => JSON.parse(line.slice(6)))
+  assert.deepEqual(doneFrames.map((frame) => frame.choices[0].finish_reason), [undefined, "length"])
+  assert.equal(doneOut.includes('"finish_reason":"stop"'), false)
+  assert.equal(doneOut.includes('"finish_reason":"tool_calls"'), false)
+})
+
+test("SSE 合成结束帧：纯 usage / 无 choice 的流不补 finish_reason", async () => {
+  const usageOnly = JSON.stringify({
+    id: "chatcmpl-usage",
+    object: "chat.completion.chunk",
+    created: 1700000002,
+    model: "Claude Sonnet 5",
+    choices: [],
+    usage: { prompt_tokens: 3, completion_tokens: 0, total_tokens: 3 },
+  })
+  const out = await new Response(rewriteSseStream(chunkedStream([`data: ${usageOnly}\n\ndata: [DONE]\n\n`]), "claude-sonnet-5")).text()
+  const frames = out.split(/\r?\n/).filter((line) => line.startsWith("data: {")).map((line) => JSON.parse(line.slice(6)))
+  assert.equal(frames.length, 1)
+  assert.deepEqual(frames[0].choices, [])
+  assert.equal(frames[0].usage.total_tokens, 3)
+  assert.equal(out.includes('"finish_reason"'), false)
+})
+
+test("SSE 合成结束帧：多 choice 只补缺失的 index，CRLF 流沿用 CRLF", async () => {
+  const lines = [
+    JSON.stringify({ id: "c1", model: "claude-sonnet-5", choices: [{ index: 0, delta: {}, finish_reason: "stop" }, { index: 1, delta: { content: "x" } }] }),
+  ]
+  const out = await new Response(rewriteSseStream(chunkedStream([`data: ${lines[0]}\r\n\r\n`]), "claude-sonnet-5")).text()
+  assert.ok(out.endsWith("data: [DONE]\r\n\r\n"))
+  const closingLine = out.split("\r\n").filter((line) => line.startsWith("data: {")).at(-1)
+  const closing = JSON.parse(closingLine.slice(6))
+  assert.deepEqual(closing.choices, [{ index: 1, delta: {}, finish_reason: "stop" }])
+  assert.equal(closing.model, "claude-sonnet-5")
+  assert.equal(out.includes('"finish_reason":"stop"\r\n') || out.indexOf('"finish_reason":"stop"') < out.indexOf("data: [DONE]"), true)
 })

@@ -87,8 +87,76 @@ export function rewriteSsePayload(payloadText, requestedModel) {
   return JSON.stringify(json)
 }
 
+function carriesToolCall(part) {
+  if (!part || typeof part !== "object") return false
+  if (Array.isArray(part.tool_calls)) return part.tool_calls.length > 0
+  if (part.tool_calls && typeof part.tool_calls === "object") return true
+  return !!(part.function_call && typeof part.function_call === "object")
+}
+
+/**
+ * Tracks whether each streamed choice ever announced a non-empty finish_reason.
+ * Some OpenAI-compatible upstreams close a clean stream with [DONE] (or plain EOF)
+ * without the closing chunk strict clients require. closing() returns that missing
+ * chunk, or "" when nothing is missing (or no assistant choice was seen).
+ */
+export function createFinishReasonGuard(requestedModel) {
+  const choices = new Map()
+  const meta = { id: "", created: 0, model: "" }
+
+  function observe(payloadText) {
+    if (typeof payloadText !== "string") return
+    const trimmed = payloadText.trim()
+    if (!trimmed.startsWith("{")) return
+    let json
+    try {
+      json = JSON.parse(trimmed)
+    } catch {
+      return
+    }
+    if (!json || typeof json !== "object" || Array.isArray(json)) return
+    if (typeof json.id === "string" && json.id) meta.id = json.id
+    if (typeof json.model === "string" && json.model) meta.model = json.model
+    if (typeof json.created === "number" && Number.isFinite(json.created)) meta.created = json.created
+    if (!Array.isArray(json.choices)) return
+    for (const choice of json.choices) {
+      if (!choice || typeof choice !== "object") continue
+      const index = Number.isInteger(choice.index) && choice.index >= 0 ? choice.index : 0
+      let state = choices.get(index)
+      if (!state) {
+        state = { index, finish: false, toolCalls: false }
+        choices.set(index, state)
+      }
+      if (typeof choice.finish_reason === "string" && choice.finish_reason.trim() !== "") state.finish = true
+      if (carriesToolCall(choice.delta) || carriesToolCall(choice.message)) state.toolCalls = true
+    }
+  }
+
+  function closing() {
+    const pending = [...choices.values()].filter((choice) => !choice.finish)
+    if (pending.length === 0) return ""
+    const model = publicModelIdOf(requestedModel) || requestedModel || meta.model
+    const chunk = {
+      id: meta.id || `chatcmpl-magpie-design-${Date.now()}`,
+      object: "chat.completion.chunk",
+      created: meta.created > 0 ? meta.created : Math.floor(Date.now() / 1000),
+      ...(model ? { model } : {}),
+      choices: pending.map((choice) => ({
+        index: choice.index,
+        delta: {},
+        finish_reason: choice.toolCalls ? "tool_calls" : "stop",
+      })),
+    }
+    return JSON.stringify(chunk)
+  }
+
+  return { observe, closing }
+}
+
 export function rewriteSseStream(body, requestedModel) {
-  return transformSseStream(body, (payload) => rewriteSsePayload(payload, requestedModel))
+  return transformSseStream(body, (payload) => rewriteSsePayload(payload, requestedModel), {
+    finishGuard: createFinishReasonGuard(requestedModel),
+  })
 }
 
 /** Rewrite a full Response (SSE or JSON) based on its content-type. Returns the original when untouched. */

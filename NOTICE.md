@@ -1,6 +1,10 @@
 # NOTICE
 
-本仓库基于 **baijiu666/magpie-design** 0.3.7（提交 `6e6a41d`，上游仓库已 404）的本地冻结副本，在其上做第三轮本地打磨与文档整理、第四轮公开模型 id 清理与回显归一，以及第五轮上下文封顶/K tag、账号可用模型过滤与回显统一改写：
+本仓库基于 **baijiu666/magpie-design** 0.3.7（提交 `6e6a41d`，上游仓库已 404）的本地冻结副本，在其上做第三轮本地打磨与文档整理、第四轮公开模型 id 清理与回显归一，以及第五轮上下文封顶/K tag、账号可用模型过滤与回显统一改写；2026-12-24 吸收 Johorion/magpie-design 0.3.8 流式 `finish_reason` 守卫与 0.3.9 工具 schema 降级（按主题独立实现，未整包拉取）：
+
+- `src/echo-model.mjs`、`src/sse.mjs`：`createFinishReasonGuard` + `transformSseStream` 可选 `finishGuard`，流在 `[DONE]` 或干净 EOF 结束时对缺 `finish_reason` 的 choice 补合成结束帧（`stop` / `tool_calls`），断流不补。
+- `src/tool-schema.mjs`（新）、`src/hooks.mjs`：`sanitizeTools` 在聊天请求发上游前把 `function.parameters` 降级为经典 JSON Schema（内联 `$ref`、去 draft 关键字、可空 `type` 取非 null、合并 `allOf`、单分支上提）。
+- `src/catalog.mjs`：`deepseek-v4.1-flash-1017` 列入下线，静态可用目录 50 → 49（24 文本 + 6 图片 + 19 视频）。
 
 - `src/context.mjs`：文本 6 个模型公开 id 改干净 slug 与对应显示名（`kimi-k2.7-code`、`minimax-m3`、`claude-sonnet-5-bedrock`、`claude-sonnet-5-vertex`、`deepseek-v4-flash-0731`、`gemini-3-pro-preview`）；`apiId` 保留上游真实 id；4 个改 id 的模型用 `aliases` 记录旧公开 id；能力、上下文、费用等元数据不变；保留 2026-12-16 原始上下文快照
 - `src/hooks.mjs`、`src/catalog.mjs`：`>=1,000,000` 上下文统一写 `1,000,000` 且不写上下文 tag，已有非上下文 tag 循环剥离旧 `1M`/`256K`/`上下文` 片段后保留（如 `1M+beta`→`beta`、`1M+256K·beta`→`beta`）；`<1,000,000` 保留真实值并写 `Math.round(context/1000)+"K"` tag（已有 tag 循环剥离所有旧上下文 token 后紧凑合并 `上下文·原tag`，不重复残留，按代码点安全截断 ≤16 字）；`config` 钩子用新目录刷新旧 `limit/tag`，只剔除已确认下架的静态模型并保留用户自定义条目；`provider.models` 有 Cookie 时按账号 `/api/agent/v1/models` 与 `listIntegrateModel/new` 过滤（含可见性/权限/图片约束，兼容 `enable:false` / `"FALSE"` / `status:"DELETED"` / `已下架` 等大小写字段变体，`status`/`state`/`permission`/`access`/`accessStatus` 同时检查顶层与 `presentation` 嵌套对象；套餐判定优先显式布尔/VIP 等级/effectiveMemberName，泛化 teamName 不算付费；上游 `maxContextLength`、`maxOutputLength`、`costInput`、`costOutput`、`usageMultiplier`、`free` 有值才覆盖，`rate` 只认 `usageMultiplier`），按 Cookie 哈希缓存 5 分钟，失败/空/无匹配回退静态可用目录并标 `magpie.fellBack`；宿主 abort signal 传到媒体目录 `listIntegrateModels` / `createMediaClient` / `call`，abort 时挂起请求立即中止并回退（不等 30 秒超时）；始终剔除已知不可用的 `自由灵感模版 (I2I)-image`（默认可用 50 个）；带 `-image` 的图片显示名追加 ` image` 满足前端 rawId 规则，旧名留别名

@@ -93,8 +93,8 @@ if (plugin) {
     else if (entry.capabilities?.output?.video) byKind.video += 1
     else byKind.text += 1
   }
-  check(entries.length === 50, `模型总数 ${entries.length}（期望 50）`, "25 文本 + 6 图片 + 19 视频（已剔除已知不可用项）")
-  check(byKind.text === 25 && byKind.image === 6 && byKind.video === 19, `分类 文本 ${byKind.text} / 图片 ${byKind.image} / 视频 ${byKind.video}`, "期望 25 / 6 / 19")
+  check(entries.length === 49, `模型总数 ${entries.length}（期望 49）`, "24 文本 + 6 图片 + 19 视频（已剔除已知不可用与已下线项）")
+  check(byKind.text === 24 && byKind.image === 6 && byKind.video === 19, `分类 文本 ${byKind.text} / 图片 ${byKind.image} / 视频 ${byKind.video}`, "期望 24 / 6 / 19")
   check(new Set(entries.map(([, entry]) => entry.id)).size === entries.length, "模型 id 唯一", "重复 id")
   check(entries.filter(([, entry]) => entry.capabilities?.output?.image).every(([id]) => /image/iu.test(id)), "图片模型 id 均含 image", "宿主供图判据")
   check(entries.filter(([, entry]) => entry.capabilities?.output?.video).every(([, entry]) => entry.capabilities.input.image === true), "视频模型均声明 input.image", "I2V/V2V 首帧输入")
