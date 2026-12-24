@@ -456,6 +456,95 @@ test("媒体请求：超时映射 504，创建任务不自动重试 503", async 
   })
 })
 
+test("聊天 HTTP 200 业务失败与空正文转明确错误：provider test 不再假通过", async () => {
+  const business = { success: false, traceId: "t-1", level: "RED", message: "模型未在当前模型目录中发布: deepseek-v4.1-flash", code: "500", data: null }
+
+  let calls = 0
+  const loader1 = await loaderHook()(async () => AUTH)
+  const failed = await withFetch(async () => {
+    calls += 1
+    return jsonResponse(business, 200)
+  }, () => loader1.fetch("https://d.design/api/agent/v1/chat/completions", { method: "POST", body: JSON.stringify({ model: "deepseek-v4.1-flash", messages: [] }) }))
+  assert.equal(failed.status, 404, "HTTP 200 业务失败按语义转 404")
+  assert.equal(calls, 1, "4xx 不重试")
+  assert.match(failed.headers.get("content-type") ?? "", /json/i)
+  const failedBody = await failed.json()
+  assert.equal(failedBody.success, false)
+  assert.equal(failedBody.message, business.message)
+
+  const missing = { success: false, message: "模型不存在, 请检查模型名称是否正确" }
+  const loader2 = await loaderHook()(async () => AUTH)
+  const notFound = await withFetch(async () => jsonResponse(missing, 200), () =>
+    loader2.fetch("https://d.design/api/agent/v1/chat/completions", { method: "POST", body: "{}" }))
+  assert.equal(notFound.status, 404)
+  assert.equal((await notFound.json()).message, missing.message)
+
+  const wrapped = { code: "CE-001", message: "模型不存在, 请检查模型名称是否正确", data: null }
+  const loader2b = await loaderHook()(async () => AUTH)
+  const wrappedRes = await withFetch(async () => jsonResponse(wrapped, 200), () =>
+    loader2b.fetch("https://d.design/api/agent/v1/chat/completions", { method: "POST", body: "{}" }))
+  assert.equal(wrappedRes.status, 404, "带 data:null 但无 choices 的业务失败体也转 404")
+  assert.equal((await wrappedRes.json()).message, wrapped.message)
+
+  const openaiStyle = { error: { message: "模型不存在, 请检查模型名称是否正确", type: "invalid_request_error" } }
+  const loader2c = await loaderHook()(async () => AUTH)
+  const openaiRes = await withFetch(async () => jsonResponse(openaiStyle, 200), () =>
+    loader2c.fetch("https://d.design/api/agent/v1/chat/completions", { method: "POST", body: "{}" }))
+  assert.equal(openaiRes.status, 404, "OpenAI 风格 error 对象的 200 也转 404")
+  assert.equal((await openaiRes.json()).error.message, openaiStyle.error.message)
+
+  await withEnv({ DDESIGN_MAX_RETRIES: "1", DDESIGN_RETRY_BACKOFF_MS: "0", DDESIGN_MIN_INTERVAL_MS: "0" }, async () => {
+    let emptyCalls = 0
+    const loader3 = await loaderHook()(async () => AUTH)
+    const empty = await withFetch(async () => {
+      emptyCalls += 1
+      return new Response("", { status: 200, headers: { "content-type": "application/json" } })
+    }, () => loader3.fetch("https://d.design/api/agent/v1/chat/completions", { method: "POST", body: "{}" }))
+    assert.equal(empty.status, 502, "HTTP 200 空正文转 502")
+    assert.equal(emptyCalls, 2, "空正文在输出前重试一次")
+    assert.match((await empty.json()).error.message, /为空/)
+  })
+
+  const loader4 = await loaderHook()(async () => AUTH)
+  const streamed = await withFetch(async () => new Response(JSON.stringify(business), { status: 200, headers: { "content-type": "text/event-stream" } }),
+    () => loader4.fetch("https://d.design/api/agent/v1/chat/completions", { method: "POST", body: JSON.stringify({ model: "deepseek-v4.1-flash", stream: true, messages: [] }) }))
+  assert.equal(streamed.status, 404, "流式请求收到纯 JSON 业务失败体也转 404")
+  assert.equal((await streamed.json()).message, business.message)
+
+  const loader4b = await loaderHook()(async () => AUTH)
+  const upstreamSseError = [
+    "event:meta\ndata:{\"traceId\":\"t-1\",\"eagleEyeTraceId\":\"e-1\"}\n\n",
+    "data:{\"error\":{\"message\":\"模型不存在, 请检查模型名称是否正确\",\"type\":\"invalid_request_error\"},\"type\":\"error\"}\n\n",
+    "data:[DONE]\n\n",
+  ]
+  const sseError = await withFetch(async () => new Response(textStream(upstreamSseError), { status: 200, headers: { "content-type": "text/event-stream;charset=UTF-8" } }),
+    () => loader4b.fetch("https://d.design/api/agent/v1/chat/completions", { method: "POST", body: JSON.stringify({ model: "deepseek-v4.1-flash-1017", stream: true, messages: [] }) }))
+  assert.equal(sseError.status, 404, "上游 200 SSE 错误事件（event:meta + error + [DONE]）转 404")
+  const sseErrorBody = await sseError.json()
+  assert.equal(sseErrorBody.error.message, "模型不存在, 请检查模型名称是否正确", "原样保留上游 SSE 错误事件正文")
+
+  const loader4c = await loaderHook()(async () => AUTH)
+  const splitError = await withFetch(async () => new Response(textStream([`data: {"success":false,"code":"500",`, `"message":"模型不存在, 请检查模型名称是否正确"}\n\n`]), { status: 200, headers: { "content-type": "text/event-stream" } }),
+    () => loader4c.fetch("https://d.design/api/agent/v1/chat/completions", { method: "POST", body: JSON.stringify({ model: "deepseek-v4.1-flash", stream: true, messages: [] }) }))
+  assert.equal(splitError.status, 404, "跨分片的 SSE 业务失败体也转 404")
+  assert.equal((await splitError.json()).message, "模型不存在, 请检查模型名称是否正确")
+
+  const loader4d = await loaderHook()(async () => AUTH)
+  const metaOnly = await withFetch(async () => new Response(textStream([
+    "event:meta\ndata:{\"traceId\":\"t-2\"}\n\n",
+    "data:[DONE]\n\n",
+  ]), { status: 200, headers: { "content-type": "text/event-stream" } }),
+    () => loader4d.fetch("https://d.design/api/agent/v1/chat/completions", { method: "POST", body: JSON.stringify({ model: "kimi-k2.7-code", stream: true, messages: [] }) }))
+  assert.equal(metaOnly.status, 502, "只有 meta 和 [DONE] 的空流转 502，不假通过")
+  assert.match((await metaOnly.json()).error.message, /为空/)
+
+  const loader5 = await loaderHook()(async () => AUTH)
+  const ok = await withFetch(async () => jsonResponse({ model: "deepseek-v4.1-flash-1017", choices: [{ message: { content: "ok" } }] }, 200),
+    () => loader5.fetch("https://d.design/api/agent/v1/chat/completions", { method: "POST", body: JSON.stringify({ model: "kimi-k2.7-code", messages: [] }) }))
+  assert.equal(ok.status, 200, "正常 200 响应不受影响")
+  assert.equal((await ok.json()).choices[0].message.content, "ok")
+})
+
 test("聊天并发闸门：流式占用名额期间后续请求排队，流结束后放行", async () => {
   await withEnv({ DDESIGN_MIN_INTERVAL_MS: "0", DDESIGN_MAX_CONCURRENCY: "1" }, async () => {
     const encoder = new TextEncoder()

@@ -1,5 +1,24 @@
 # CHANGELOG
 
+## 0.3.7-local.20261224b — 2026-12-24（下线上游实测「模型不存在」的文本模型；HTTP 200 业务失败/空正文不再当成功）
+
+改了什么：
+- `src/catalog.mjs`：`KNOWN_UNAVAILABLE_MODEL_IDS` / `KNOWN_UNAVAILABLE_API_IDS` 加入 `deepseek-v4-flash-0731`、`glm-5.2`、`kimi-k2.6`、`deepseek-v4-pro`（上游聊天接口实测 400「模型不存在, 请检查模型名称是否正确」，与 `deepseek-v4.1-flash-1017` 同类）；静态可用目录 49 → 45（20 文本 + 6 图片 + 19 视频）；`provider.models` 与 `configHook` 不再列出/复活这些条目，`apiId` 映射仍保留。
+- `src/errors.mjs`：新增 `MODEL_NOT_FOUND_TEXT`，`statusOfBusiness` 先按文案判「模型不存在 / 模型未在当前模型目录中发布」→ 404，其余沿用 code/文案映射。
+- `src/hooks.mjs`：`chatCompletion` 的 HTTP 200 分支不再无条件当成功——非流式正文为空转 502（输出前可重试），解析到 `isBusinessFailure` 的 JSON 转语义错误（`businessErrorFromPayload`，模型不存在类转 404，其余按 code 映射，429/403 仍走冷却）；流式首块是完整 JSON 业务失败体时同样转错误；正常 200 响应与回显改写不变。
+- `tests/`：`catalog-filter.test.mjs` 计数 49 → 45、封顶 16 → 13、tag 8 → 7、自定配置 50 → 46 并断言 5 个下线模型不列/不复活；`model-ids.test.mjs` 在列映射 6 → 5，新增断言下线模型原始快照仍在但模型表/config 不列；`errors-r3.test.mjs` 新增业务错误码映射用例；`resilience.test.mjs` 新增 HTTP 200 业务失败（404、不重试）、空正文（502、重试一次）、流式首块业务失败体、正常 200 不受影响 4 组断言。
+- `scripts/check.mjs`、`scripts/doctor.mjs`：模型数 45（20 文本 + 6 图片 + 19 视频）、封顶 6、tag 7，断言 5 个下线模型不列；`README.md`、`docs/protocol.md`、`docs/parity.md`、`NOTICE.md` 同步。
+
+怎么验证：
+- `node --test "tests/*.test.mjs"`：103 项通过，0 失败；`node scripts/check.mjs`：通过 136 · 失败 0；`node scripts/doctor.mjs`：通过 40 · 失败 0；`verify.ps1 -Mode Check -Baseline design-0731-emptytest` exit 0。
+- `magpie plugin off/on` 路径重载成功；`plugin list` 显示 `ddesign (堆友Agent, 45 models)`；`provider models ddesign` 显示 45 个模型。
+- `magpie provider test ddesign deepseek-v4-flash-0731` → `✗ chat deepseek-v4-flash-0731 · 404 · 模型不存在, 请检查模型名称是否正确`（exit 1）；`deepseek-v4.1-flash-1017` → 404；`deepseek-v4.1-flash`（裸 id）→ `✗ 404 · 模型未在当前模型目录中发布: deepseek-v4.1-flash`（修复前该裸 id 为 `✓ chat 200` 假通过）；`qwen3.7-plus` → `✓ chat 1201 ms`。
+- 3426 实发：`ddesign/deepseek-v4.1-flash-1017` 与 `ddesign/deepseek-v4-flash-0731` 非流式均 HTTP 404（`堆友Agent: 模型不存在, 请检查模型名称是否正确 (HTTP 404, invalid_request_error)`）；临时暴露 `gpt-5.6-sol` 后非流式 HTTP 200（content `Hi! How can I`、`finish_reason: length`、`model: ddesign/gpt-5.6-sol`）与流式 HTTP 200（正常 SSE 帧 + `[DONE]`，`event:meta` 透传、未误判为错误）。验证后已恢复 ddesign 暴露原状：仅 `gpt-6.1-sol`（1 exposed of 45）。
+
+未验证：
+- `glm-5.2` / `kimi-k2.6` / `deepseek-v4-pro` 只按 `provider test` 结果列入下线，未再经 3426 逐个实发（与 0731 同类、均为 400「模型不存在」）。
+- 上游 SSE 若在错误事件前先发多字节 keepalive 注释或超过 64KB 头部，`inspectSseHead` 读取上限内仍按 pending 流转发（不会误杀正常流）。
+
 ## 0.3.7-local.20261224 — 2026-12-24（吸收上游 0.3.8 流式 finish_reason 守卫与 0.3.9 工具 schema 降级；下线 deepseek-v4.1-flash-1017）
 
 改了什么：

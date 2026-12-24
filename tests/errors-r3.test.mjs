@@ -8,6 +8,7 @@ import {
   forbiddenHint,
   parseRetryAfter,
   retryAfterMsOf,
+  statusOfBusiness,
   usageErrorOf,
 } from "../src/errors.mjs"
 import { abortError, timeoutError } from "../src/http.mjs"
@@ -46,6 +47,13 @@ async function withEnv(vars, run) {
 function jsonResponse(payload, status = 200, headers = {}) {
   return new Response(JSON.stringify(payload), { status, headers: { "content-type": "application/json", ...headers } })
 }
+
+test("业务错误码映射：模型不存在/未在当前模型目录中发布归 404，其余文案不变", () => {
+  assert.equal(statusOfBusiness("500", "模型未在当前模型目录中发布: deepseek-v4.1-flash"), 404)
+  assert.equal(statusOfBusiness("", "模型不存在, 请检查模型名称是否正确"), 404)
+  assert.equal(statusOfBusiness("500", "服务暂时不可用"), 500)
+  assert.equal(statusOfBusiness("", "服务暂时不可用"), 502)
+})
 
 test("Retry-After 解析：秒数、小数、HTTP 日期与 retry-after-ms", () => {
   const now = Date.UTC(2026, 11, 17, 12, 0, 0)

@@ -13,7 +13,6 @@ const EXPECTED = [
   { id: "minimax-m3", name: "MiniMax-M3", apiId: "MiniMax/MiniMax-M3", legacy: "MiniMax/MiniMax-M3", rawContext: 1000000, context: 1000000, output: 524288, tag: undefined, vision: true, video: true, cost: { input: 0.15, output: 0.6 } },
   { id: "claude-sonnet-5-bedrock", name: "Claude Sonnet 5 (Bedrock)", apiId: "bedrock/claude-sonnet-5", legacy: "bedrock/claude-sonnet-5", rawContext: 1000000, context: 1000000, output: 64000, tag: undefined, vision: true, video: false, cost: { input: 3, output: 15 } },
   { id: "claude-sonnet-5-vertex", name: "Claude Sonnet 5 (Vertex)", apiId: "vertex/claude-sonnet-5", legacy: "vertex/claude-sonnet-5", rawContext: 1000000, context: 1000000, output: 64000, tag: undefined, vision: true, video: false, cost: { input: 3, output: 15 } },
-  { id: "deepseek-v4-flash-0731", name: "DeepSeek V4 Flash 0731", apiId: "deepseek-v4-flash-0731", legacy: null, rawContext: 1050000, context: 1000000, output: 384000, tag: undefined, vision: false, video: false, cost: { input: 0.14, output: 0.28 } },
   { id: "gemini-3-pro-preview", name: "Gemini 3 Pro Preview", apiId: "gemini-3-pro-preview", legacy: null, rawContext: 256000, context: 256000, output: 65536, tag: "256K", vision: true, video: true, cost: { input: 1.25, output: 10 } },
 ]
 
@@ -31,7 +30,7 @@ async function withFetch(handler, run) {
   }
 }
 
-test("公开 id 映射：6 个模型的 id/显示名/apiId 与元数据保持，旧公开 id 只作别名", async () => {
+test("公开 id 映射：5 个在列模型的 id/显示名/apiId 与元数据保持，旧公开 id 只作别名，已下线模型不列", async () => {
   const entries = await modelsHook()()
   const cfg = {}
   await configHook()(cfg)
@@ -72,6 +71,15 @@ test("公开 id 映射：6 个模型的 id/显示名/apiId 与元数据保持，
       assert.ok((model.aliases ?? []).includes(expected.legacy), `aliases 保留旧公开 id：${expected.legacy}`)
     }
   }
+  const delisted = ["deepseek-v4.1-flash-1017", "deepseek-v4-flash-0731", "glm-5.2", "kimi-k2.6", "deepseek-v4-pro"]
+  for (const id of delisted) {
+    const model = MODELS.find((item) => item.id === id)
+    assert.ok(model, `MODELS 原始快照仍保留 ${id}`)
+    assert.equal(apiIdOf(id), model.apiId, `${id} 仍可按别名映射到上游 apiId`)
+    assert.equal(entries[id], undefined, `已下线模型不列：${id}`)
+    assert.equal(cfg.provider.ddesign.models[id], undefined, `已下线模型不进 config：${id}`)
+  }
+  assert.equal(apiIdOf("deepseek-v4-flash-0731"), "deepseek-v4-flash-0731")
 })
 
 test("前端 rawId/tell 规则：文本与图片显示名含 id 字母数字、不露 raw apiId，全目录显示名唯一", () => {

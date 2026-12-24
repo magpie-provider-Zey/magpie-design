@@ -65,7 +65,7 @@ function liveHandler({ textRows = [], textStatus = 200, mediaData = {}, mediaSta
 test("上下文与 tag：>=1M 统一写 1,000,000 且不带上下文 tag；<1M 保留真实值并写 K tag", async () => {
   const entries = await modelsHook()()
   const keys = Object.keys(entries)
-  assert.equal(keys.length, 49)
+  assert.equal(keys.length, 45)
   assert.equal(entries[FELL_BACK], undefined)
 
   const textModels = MODELS.filter((model) => model.kind === "text" && !isKnownUnavailableModel(model))
@@ -86,11 +86,10 @@ test("上下文与 tag：>=1M 统一写 1,000,000 且不带上下文 tag；<1M �
       tagged.push([model.id, entry.tag])
     }
   }
-  assert.equal(capped.length, 16)
+  assert.equal(capped.length, 13)
   assert.deepEqual(tagged.sort(), [
     ["claude_sonnet4_5", "200K"],
     ["gemini-3-pro-preview", "256K"],
-    ["kimi-k2.6", "256K"],
     ["kimi-k2.7-code", "262K"],
     ["qwen3.6-plus", "262K"],
     ["qwen3.8-flash", "991K"],
@@ -98,14 +97,16 @@ test("上下文与 tag：>=1M 统一写 1,000,000 且不带上下文 tag；<1M �
     ["qwen4-max", "991K"],
   ])
 
-  for (const id of ["gemini-3.5-flash", "deepseek-v4-flash-0731", "gpt-5.5-0424-global", "gpt-6.1-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.6-sol"]) {
+  for (const id of ["gemini-3.5-flash", "gpt-5.5-0424-global", "gpt-6.1-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.6-sol"]) {
     assert.equal(entries[id].limit.context, 1_000_000, `${id} 由 >1M 封顶`)
     assert.equal(entries[id].tag, undefined, `${id} 封顶后不带 tag`)
   }
   assert.equal(byId("gemini-3.5-flash").context, 1048576, "原始目录真值不改")
   assert.equal(byId("deepseek-v4-flash-0731").context, 1050000, "原始目录真值不改")
   assert.equal(entries["自由灵感模版 (I2I)-image"], undefined, "已知不可用模型不列")
-  assert.equal(entries["deepseek-v4.1-flash-1017"], undefined, "已下线的 deepseek-v4.1-flash-1017 不列")
+  for (const id of ["deepseek-v4.1-flash-1017", "deepseek-v4-flash-0731", "glm-5.2", "kimi-k2.6", "deepseek-v4-pro"]) {
+    assert.equal(entries[id], undefined, `已下线的 ${id} 不列`)
+  }
   assert.equal(entries["gpt-6.1-sol"] !== undefined, true, "GPT-6.1 Sol 仍在目录")
 
   assert.equal(magpieContextOf(1_048_576), 1_000_000)
@@ -143,9 +144,11 @@ test("configHook 用新目录刷新旧配置的 limit/tag，旧 limit 与旧上�
       ddesign: {
         models: {
           "gemini-3.5-flash": { id: "gemini-3.5-flash", name: "old-name", limit: { context: 1048576, output: 65536 }, tag: "old-tag", disabled: true },
-          "deepseek-v4-flash-0731": { id: "deepseek-v4-flash-0731", limit: { context: 1050000, output: 384000 }, tag: "1M·beta" },
+          "gpt-5.6-sol": { id: "gpt-5.6-sol", limit: { context: 1178000, output: 128000 }, tag: "1M·beta" },
           "moonshot/kimi-k2.7-code": { id: "moonshot/kimi-k2.7-code", limit: { context: 262144, output: 46384 }, tag: "beta" },
           "自由灵感模版 (I2I)-image": { id: "自由灵感模版 (I2I)-image" },
+          "deepseek-v4-flash-0731": { id: "deepseek-v4-flash-0731" },
+          "glm-5.2": { id: "glm-5.2" },
           "my-custom-model": { id: "my-custom-model", name: "My Custom", limit: { context: 32000, output: 4096 }, tag: "custom" },
         },
       },
@@ -153,14 +156,16 @@ test("configHook 用新目录刷新旧配置的 limit/tag，旧 limit 与旧上�
   }
   await configHook()(cfg)
   const models = cfg.provider.ddesign.models
-  assert.equal(Object.keys(models).length, 50, "49 个静态可用条目 + 1 个用户自定义条目")
+  assert.equal(Object.keys(models).length, 46, "45 个静态可用条目 + 1 个用户自定义条目")
   assert.equal(models["deepseek-v4.1-flash-1017"], undefined, "已下线模型不复活到配置")
+  assert.equal(models["deepseek-v4-flash-0731"], undefined, "0731 已下线不复活到配置")
+  assert.equal(models["glm-5.2"], undefined, "glm-5.2 已下线不复活到配置")
   assert.equal(models["gemini-3.5-flash"].limit.context, 1_000_000)
   assert.equal(models["gemini-3.5-flash"].tag, "old-tag", "1M 保留非上下文旧 tag")
   assert.equal(models["gemini-3.5-flash"].name, "gemini-3.5-flash")
   assert.equal(models["gemini-3.5-flash"].disabled, true, "既有宿主字段保留")
-  assert.equal(models["deepseek-v4-flash-0731"].limit.context, 1_000_000)
-  assert.equal(models["deepseek-v4-flash-0731"].tag, "beta", "1M 剥离旧上下文片段后保留原 tag")
+  assert.equal(models["gpt-5.6-sol"].limit.context, 1_000_000)
+  assert.equal(models["gpt-5.6-sol"].tag, "beta", "1M 剥离旧上下文片段后保留原 tag")
   assert.equal(models["moonshot/kimi-k2.7-code"], undefined, "旧公开 id 键不复活")
   assert.equal(models["kimi-k2.7-code"].limit.context, 262144)
   assert.equal(models["kimi-k2.7-code"].tag, "262K·beta")
@@ -184,6 +189,7 @@ test("provider.models 按账号目录过滤，回填上游真实 limit/cost/rate
       { value: "qwen3.8-max", show: 0 },
       { value: "gemini-3-pro-preview", vipOnly: true },
       { value: "glm-5.2", enable: false },
+      { value: "claude_sonnet4_5", enable: false },
       { value: "qwen3.7-plus", visible: "FALSE" },
       { value: "qwen3.7-max", status: "DELETED" },
       { value: "brand-new-model", maxContextLength: 128000 },
@@ -217,7 +223,8 @@ test("provider.models 按账号目录过滤，回填上游真实 limit/cost/rate
   assert.equal(entries["claude-sonnet-5"], undefined, "visible:false 不列")
   assert.equal(entries["qwen3.8-max"], undefined, "show:0 不列")
   assert.equal(entries["gemini-3-pro-preview"], undefined, "vipOnly 且账号非付费不列")
-  assert.equal(entries["glm-5.2"], undefined, "enable:false 不列")
+  assert.equal(entries["glm-5.2"], undefined, "已下线模型不列")
+  assert.equal(entries["claude_sonnet4_5"], undefined, "enable:false 不列")
   assert.equal(entries["qwen3.7-plus"], undefined, "visible:\"FALSE\"（大写）不列")
   assert.equal(entries["qwen3.7-max"], undefined, "status:\"DELETED\"（大写）不列")
   assert.equal(entries["gpt-6.1-sol"], undefined, "账号目录未返回不列")
@@ -267,7 +274,7 @@ test("provider.models 目录失败/空/无匹配时回退静态目录并标 fell
     const hook = modelsHook()
     const entries = await withFetch(item.handler, () => hook(undefined, { auth: authOf(`fallback-${index}`) }))
     const keys = Object.keys(entries)
-    assert.equal(keys.length, 49, `${item.name}：回退静态目录且不返回空`)
+    assert.equal(keys.length, 45, `${item.name}：回退静态目录且不返回空`)
     assert.equal(entries[FELL_BACK], true, `${item.name}：标 fellBack`)
     assert.match(String(entries[FELL_BACK_WHY] ?? ""), item.whyPattern, `${item.name}：带原因`)
     assert.equal(entries["自由灵感模版 (I2I)-image"], undefined, `${item.name}：已知不可用项仍不列`)
@@ -315,7 +322,7 @@ test("provider.models abort：挂起的媒体目录请求收到 signal 立即中
   assert.equal(mediaAborted, true, "媒体 fetch 收到的 signal 被 abort")
   assert.ok(elapsed < 1000, `abort 后应立即回退，实际 ${elapsed}ms`)
   assert.equal(entries[FELL_BACK], true, "abort 后回退静态目录并标 fellBack")
-  assert.equal(Object.keys(entries).length, 49)
+  assert.equal(Object.keys(entries).length, 45)
   assert.match(String(entries[FELL_BACK_WHY] ?? ""), /读取失败/)
 })
 

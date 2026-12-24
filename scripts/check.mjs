@@ -157,8 +157,10 @@ const textModelIds = [
   ["minimax-m3", "MiniMax-M3", "MiniMax/MiniMax-M3"],
   ["claude-sonnet-5-bedrock", "Claude Sonnet 5 (Bedrock)", "bedrock/claude-sonnet-5"],
   ["claude-sonnet-5-vertex", "Claude Sonnet 5 (Vertex)", "vertex/claude-sonnet-5"],
-  ["deepseek-v4-flash-0731", "DeepSeek V4 Flash 0731", "deepseek-v4-flash-0731"],
   ["gemini-3-pro-preview", "Gemini 3 Pro Preview", "gemini-3-pro-preview"],
+]
+const delistedTextModelIds = [
+  ["deepseek-v4-flash-0731", "DeepSeek V4 Flash 0731", "deepseek-v4-flash-0731"],
 ]
 const legacyPublicIds = ["moonshot/kimi-k2.7-code", "MiniMax/MiniMax-M3", "bedrock/claude-sonnet-5", "vertex/claude-sonnet-5"]
 if (contextModule) {
@@ -173,13 +175,13 @@ if (contextModule) {
   expect(rawLeaks.length === 0, "模型显示名不包含上游 raw apiId（前端 rawId 规则）", `露出 raw apiId：${rawLeaks.map((model) => model.id).join("、")}`)
   const allNames = contextModule.MODELS.map((model) => model.name || model.id)
   expect(new Set(allNames).size === allNames.length, "51 模型显示名互不重复（前端 tell 规则）", "重名会在前端露出原始 id 小字")
-  const mismatched = textModelIds.filter(([id, name, apiId]) => byId[id]?.name !== name || byId[id]?.apiId !== apiId)
-  expect(mismatched.length === 0, "6 个清理模型公开 id/显示名/apiId 对齐映射", `不一致：${mismatched.map(([id]) => id).join("、")}`)
+  const mismatched = [...textModelIds, ...delistedTextModelIds].filter(([id, name, apiId]) => byId[id]?.name !== name || byId[id]?.apiId !== apiId)
+  expect(mismatched.length === 0, "6 个清理模型（5 在列 + 0731 已下线）公开 id/显示名/apiId 对齐映射", `不一致：${mismatched.map(([id]) => id).join("、")}`)
   const legacyListed = legacyPublicIds.filter((id) => byId[id] !== undefined)
   expect(legacyListed.length === 0, "旧公开 id 不列在模型表里", `仍在表中：${legacyListed.join("、")}`)
   try {
     const catalogModule = await import(pathToFileURL(join(ROOT, "src", "catalog.mjs")).href)
-    const newOk = textModelIds.every(([id, , apiId]) => catalogModule.apiIdOf(id) === apiId)
+    const newOk = [...textModelIds, ...delistedTextModelIds].every(([id, , apiId]) => catalogModule.apiIdOf(id) === apiId)
     expect(newOk, "新公开 id 经 apiIdOf 映射到上游 apiId", "apiIdOf 未覆盖新公开 id")
     const aliasOk = legacyPublicIds.every((id) => catalogModule.apiIdOf(id) === id)
     expect(aliasOk, "旧公开 id 仍可作请求别名映射到上游 apiId", "旧 id 请求无法映射")
@@ -196,11 +198,14 @@ if (contextModule) {
     const imageEntries = entryList.filter(([, entry]) => entry.capabilities?.output?.image)
     const videoEntries = entryList.filter(([, entry]) => entry.capabilities?.output?.video)
     expect(
-      entryList.length === 49 && textEntries.length === 24 && imageEntries.length === 6 && videoEntries.length === 19,
-      `provider.models 列出 49 个可用模型（文本 ${textEntries.length} / 图片 ${imageEntries.length} / 视频 ${videoEntries.length}）`,
-      "24 文本 + 6 图片 + 19 视频（已知不可用项与已下线项已剔除）",
+      entryList.length === 45 && textEntries.length === 20 && imageEntries.length === 6 && videoEntries.length === 19,
+      `provider.models 列出 45 个可用模型（文本 ${textEntries.length} / 图片 ${imageEntries.length} / 视频 ${videoEntries.length}）`,
+      "20 文本 + 6 图片 + 19 视频（已知不可用项与已下线项已剔除）",
     )
     expect(entries["自由灵感模版 (I2I)-image"] === undefined, "已知不可用的自由灵感模版不列在模型表", "上游 400 模型约束不存在")
+    for (const id of ["deepseek-v4.1-flash-1017", "deepseek-v4-flash-0731", "glm-5.2", "kimi-k2.6", "deepseek-v4-pro"]) {
+      expect(entries[id] === undefined, `已下线的 ${id} 不列在模型表`, "上游聊天接口实测 400「模型不存在」")
+    }
     const cappedOk = textEntries.every(([, entry]) => entry.limit.context < 1_000_000 || entry.limit.context === 1_000_000)
     expect(cappedOk, ">=1M 上下文统一写成 1,000,000", "前端 ctxShort 只有整 1M 才显示 1M")
     const tagOk = textEntries.every(([, entry]) => {
@@ -211,14 +216,15 @@ if (contextModule) {
     expect(tagOk, "<1M 模型写 Math.round(context/1000)+K tag，1M 不写 tag", "前端只给 >=1M 画上下文徽章")
     expect(entryList.every(([, entry]) => entry.tag === undefined || String(entry.tag).length <= 16), "模型 tag ≤16 字", "宿主 tag 长度上限")
     const cappedCount = textEntries.filter(([, entry]) => contextModule.MODELS.find((model) => model.id === entry.id)?.context > 1_000_000 && entry.limit.context === 1_000_000).length
-    expect(cappedCount === 7, "7 个真实上下文 >1M 的文本模型封顶为 1,000,000", `实际 ${cappedCount}`)
+    expect(cappedCount === 6, "6 个真实上下文 >1M 的文本模型封顶为 1,000,000", `实际 ${cappedCount}`)
     const taggedCount = textEntries.filter(([, entry]) => typeof entry.tag === "string" && entry.tag.length > 0).length
-    expect(taggedCount === 8, "8 个 <1M 文本模型带 K tag", `实际 ${taggedCount}`)
+    expect(taggedCount === 7, "7 个 <1M 文本模型带 K tag", `实际 ${taggedCount}`)
 
     const cfg = {
       provider: {
         ddesign: {
           models: {
+            "gpt-5.6-sol": { limit: { context: 1178000, output: 128000 } },
             "deepseek-v4-flash-0731": { limit: { context: 1050000, output: 384000 } },
             "gemini-3-pro-preview": { limit: { context: 256000, output: 65536 }, tag: "stale-tag" },
           },
@@ -227,7 +233,8 @@ if (contextModule) {
     }
     await hooksModule.configHook()(cfg)
     const configured = cfg.provider.ddesign.models
-    expect(configured["deepseek-v4-flash-0731"].limit.context === 1000000, "config 刷新旧配置的 1M 封顶", "旧 1050000 不得压过新值")
+    expect(configured["gpt-5.6-sol"].limit.context === 1000000, "config 刷新旧配置的 1M 封顶", "旧 1178000 不得压过新值")
+    expect(configured["deepseek-v4-flash-0731"] === undefined, "config 刷新剔除已下线的 0731", "下线模型不得复活")
     expect(
       configured["gemini-3-pro-preview"].tag.startsWith("256K") && configured["gemini-3-pro-preview"].tag.length <= 16,
       "config 刷新旧配置的 K tag 并合并原 tag",
@@ -243,7 +250,7 @@ if (contextModule) {
 
 const readmeText = readFileSync(join(ROOT, "README.md"), "utf8")
 expect(readmeText.includes("51") && readmeText.includes("magpie-design"), "README 写明上游快照 51 模型与包名", "README 未同步")
-expect(readmeText.includes("49 个可用模型") && readmeText.includes("1,000,000") && readmeText.includes("991K"), "README 写明 49 可用模型、1M 封顶与 K tag", "README 未同步上下文/tag")
+expect(readmeText.includes("45 个可用模型") && readmeText.includes("1,000,000") && readmeText.includes("991K"), "README 写明 45 可用模型、1M 封顶与 K tag", "README 未同步上下文/tag")
 expect(textModelIds.every(([id, name]) => readmeText.includes("`" + id + "`") && readmeText.includes(name)), "README 模型表同步 6 个清理模型", "README 未同步公开 id 或显示名")
 expect(existsSync(join(ROOT, "NOTICE.md")) && readFileSync(join(ROOT, "NOTICE.md"), "utf8").includes("NOTICE"), "NOTICE.md 存在且含标题", "NOTICE")
 const probeText = readFileSync(join(ROOT, "scripts", "probe-live.mjs"), "utf8")

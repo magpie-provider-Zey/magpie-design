@@ -47,6 +47,7 @@ import {
   forbiddenHint,
   isBusinessFailure,
   businessErrorFromPayload,
+  payloadCode,
   responseHeadersOf,
   signInHeaders,
   usageErrorOf,
@@ -683,6 +684,84 @@ function backoffOf(limits, attempt, signal) {
   return sleep(limits.retryBackoffMs * (attempt + 1), signal).catch(() => {})
 }
 
+// 聊天端点 HTTP 200 但不是 chat.completion（无 choices 数组）且带错误信号：上游把业务失败包在 200 里。
+function looksLikeChatFailure(payload) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false
+  if (isBusinessFailure(payload)) return true
+  if (Array.isArray(payload.choices)) return false
+  if (typeof payload.error === "string" && payload.error.trim()) return true
+  if (payload.error && typeof payload.error === "object") return true
+  if (typeof payload.message === "string" && payload.message.trim()) return true
+  const code = payloadCode(payload)
+  return Boolean(code && code !== "0")
+}
+
+// Complete SSE events (data lines joined per event) currently buffered in text.
+// Trailing partial events are ignored until more bytes arrive.
+function completeSseDataOf(text) {
+  const events = []
+  let dataLines = []
+  for (const line of String(text ?? "").split(/\r?\n/)) {
+    if (line === "") {
+      if (dataLines.length > 0) events.push(dataLines.join("\n"))
+      dataLines = []
+      continue
+    }
+    if (line.startsWith(":")) continue
+    if (line.startsWith("data")) {
+      dataLines.push(line.slice(4).replace(/^:/, "").replace(/^ /, ""))
+    }
+  }
+  return events
+}
+
+function classifyHeadPayload(json) {
+  if (!json || typeof json !== "object" || Array.isArray(json)) return null
+  if (json.type === "error" || json.error) return { kind: "error", payload: json }
+  if (Array.isArray(json.choices)) return { kind: "chat" }
+  if (looksLikeChatFailure(json)) return { kind: "error", payload: json }
+  return null
+}
+
+// Decide from the buffered SSE/JSON head whether upstream already sent a
+// definitive answer: a chat chunk (hand off), an error event (throw), or [DONE]
+// without any chunk (empty reply). Unknown events (e.g. event:meta) stay pending.
+function inspectSseHead(text) {
+  for (const joined of completeSseDataOf(text)) {
+    const trimmed = joined.trim()
+    if (!trimmed) continue
+    if (trimmed === "[DONE]") return { kind: "done" }
+    let json
+    try {
+      json = JSON.parse(trimmed)
+    } catch {
+      continue
+    }
+    const verdict = classifyHeadPayload(json)
+    if (verdict) return verdict
+  }
+  const raw = String(text ?? "").trim()
+  if (raw.startsWith("{") && raw.endsWith("}")) {
+    try {
+      const json = JSON.parse(raw)
+      const verdict = classifyHeadPayload(json)
+      if (verdict) return verdict
+      if (json && typeof json === "object" && !Array.isArray(json)) return { kind: "chat" }
+    } catch {}
+    return { kind: "pending" }
+  }
+  return { kind: "pending" }
+}
+
+function concatBytes(a, b) {
+  if (!a || !a.length) return b ?? a
+  if (!b || !b.length) return a
+  const out = new Uint8Array(a.length + b.length)
+  out.set(a, 0)
+  out.set(b, a.length)
+  return out
+}
+
 async function chatCompletion({ credential, input, init, ctx }) {
   const { limits, gate } = ctx
   const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
@@ -715,7 +794,7 @@ async function chatCompletion({ credential, input, init, ctx }) {
   const release = await gate.acquire()
   let handedOff = false
   try {
-    for (let attempt = 0; ; attempt += 1) {
+    attemptLoop: for (let attempt = 0; ; attempt += 1) {
       const startedAt = Date.now()
       let response
       try {
@@ -797,9 +876,57 @@ async function chatCompletion({ credential, input, init, ctx }) {
           }
           return errorResponseOf(new UpstreamError("上游流式响应为空", { status: 502 }))
         }
+        // 上游对坏模型会以 HTTP 200 回 SSE 错误事件/业务失败体（event:meta + data:{"error":...} + [DONE]），
+        // 没有 choices；在交给宿主前读清首个决定性事件，把 200 转成明确错误，避免假通过。
+        let headBuffer = first.value
+        let verdict = inspectSseHead(new TextDecoder().decode(headBuffer))
+        for (let extra = 0; verdict.kind === "pending" && extra < 6 && (headBuffer?.length ?? 0) < 65536; extra += 1) {
+          let more
+          try {
+            more = await readChunkWithTimeout(reader, Math.max(1, remainingFirst), signal)
+          } catch (error) {
+            try {
+              await reader.cancel(error).catch(() => {})
+            } catch {}
+            if (signal?.aborted) return errorResponseOf(abortError())
+            if (attempt < limits.maxRetries) {
+              await backoffOf(limits, attempt, signal)
+              continue attemptLoop
+            }
+            return errorResponseOf(error)
+          }
+          if (more.done) {
+            verdict = { kind: "done" }
+            break
+          }
+          headBuffer = concatBytes(headBuffer, more.value)
+          verdict = inspectSseHead(new TextDecoder().decode(headBuffer))
+        }
+        if (verdict.kind === "error") {
+          try {
+            await reader.cancel().catch(() => {})
+          } catch {}
+          const error = businessErrorFromPayload(verdict.payload, JSON.stringify(verdict.payload), response)
+          noteCooldownFromError(gate, error)
+          if (RETRYABLE_STATUS.has(Number(error.status)) && attempt < limits.maxRetries) {
+            await backoffOf(limits, attempt, signal)
+            continue attemptLoop
+          }
+          return errorResponseOf(error)
+        }
+        if (verdict.kind === "done") {
+          try {
+            await reader.cancel().catch(() => {})
+          } catch {}
+          if (attempt < limits.maxRetries) {
+            await backoffOf(limits, attempt, signal)
+            continue attemptLoop
+          }
+          return errorResponseOf(new UpstreamError("上游流式响应为空（HTTP 200 但没有 content 分片）", { status: 502, upstreamStatus: response.status }))
+        }
         gate.noteSuccess()
         handedOff = true
-        const rawBody = resumeBodyWithIdle(first.value, reader, {
+        const rawBody = resumeBodyWithIdle(headBuffer, reader, {
           idleTimeoutMs: limits.streamIdleTimeoutMs,
           signal,
           onDone: release,
@@ -823,6 +950,28 @@ async function chatCompletion({ credential, input, init, ctx }) {
       } catch (error) {
         if (signal?.aborted) return errorResponseOf(abortError())
         if (attempt < limits.maxRetries && isRetryableFetchError(error)) {
+          await backoffOf(limits, attempt, signal)
+          continue
+        }
+        return errorResponseOf(error)
+      }
+      if (!text.trim()) {
+        if (attempt < limits.maxRetries) {
+          await backoffOf(limits, attempt, signal)
+          continue
+        }
+        return errorResponseOf(new UpstreamError("上游响应为空（HTTP 200 但没有正文）", { status: 502, upstreamStatus: response.status }))
+      }
+      let replyPayload = null
+      try {
+        replyPayload = JSON.parse(text)
+      } catch {
+        replyPayload = null
+      }
+      if (looksLikeChatFailure(replyPayload)) {
+        const error = businessErrorFromPayload(replyPayload, text, response)
+        noteCooldownFromError(gate, error)
+        if (RETRYABLE_STATUS.has(Number(error.status)) && attempt < limits.maxRetries) {
           await backoffOf(limits, attempt, signal)
           continue
         }

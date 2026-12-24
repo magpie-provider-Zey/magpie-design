@@ -4,7 +4,7 @@
 
 # 堆友Agent for magpie
 
-### 浏览器 Cookie 登录一次，内置静态模型目录（24 文本、6 图片、19 视频）、堆豆余额和每日签到一起接进 magpie；实际以账号目录为准。
+### 浏览器 Cookie 登录一次，内置静态模型目录（20 文本、6 图片、19 视频）、堆豆余额和每日签到一起接进 magpie；实际以账号目录为准。
 
 [![version](https://img.shields.io/badge/version-0.3.7-111111)](CHANGELOG.md)
 [![channel](https://img.shields.io/badge/channel-d.design-2f81f7)](#通道与能力)
@@ -67,7 +67,7 @@
 - **402**：原样透传正文并写 `X-Magpie-Sign-In: kept`。
 - **403**：改为结构化 JSON `{ error: { message, type: "permission_error", code, hint, status: 403 } }`，`code` 三分类：`content_filtered`（内容审核）、`risk_control`（风控/频繁/人机验证）、`permission_denied`（无权限/未开通/会员）；`hint` 给中文下一步提示；风控同时开启本地冷却。这是有意偏离：403 正文不原样透传。
 - **429**：解析 `Retry-After`（秒数、小数、HTTP 日期，`retry-after-ms` 优先）为毫秒；原样透传正文与响应头（含 `Retry-After`），并按账号开启本地冷却。
-- **499 / 504 / 502**：`AbortError` → 499 `request_aborted`；`TimeoutError` → 504 `upstream_timeout`；连通错误 → 502。其它非 2xx 状态码、正文与关键头原样透传；HTTP 200 业务错误按语义转码并保留上游原文。
+- **499 / 504 / 502**：`AbortError` → 499 `request_aborted`；`TimeoutError` → 504 `upstream_timeout`；连通错误 → 502。其它非 2xx 状态码、正文与关键头原样透传；HTTP 200 业务错误按语义转码并保留上游原文（「模型不存在 / 模型未在当前模型目录中发布」→ 404，空正文 → 502 并重试）。
 - **脱敏**：生成的错误文案、`usage` 错误与响应摘要经 `src/redact.mjs` 处理，覆盖 `cookie:` 整行、`csrf` / `x-csrf-token`、`authorization` / `token` / `password` / `secret` / `api_key`、`Bearer` / `Basic`、JWT、`sk-` / `key-` 形态令牌、手机号中段；上游原始正文（透传证据）不改写；`redactHeaders` 将敏感头替换为 `[REDACTED]`。
 
 ### 媒体接口
@@ -81,13 +81,13 @@
 
 - 有登录 Cookie 时以账号目录返回为准；无登录、读取失败或无匹配时回退内置静态目录；宿主最终暴露哪些模型由宿主的勾选与隐藏设置决定。文本上游目录为 `GET /api/agent/v1/models`，媒体上游目录为 `POST /api/v1/aigc/model/listIntegrateModel/new`（按 `publicId` 去重）；`src/context.mjs` 保存静态原始条目与上下文值。
 - **账号过滤**：`provider.models(provider, { auth })` 有登录 Cookie 时按账号目录过滤：文本 `GET /api/agent/v1/models`、媒体 `POST /api/v1/aigc/model/listIntegrateModel/new`；只保留账号目录返回、未被 `visible:false` / `enable:false` / `enabled:false` / `accessible:false` / `hidden:true` / `status:DELETED` / `已下架` 等字段（大小写与布尔字符串兼容；`status`/`state`/`permission`/`access`/`accessStatus` 同时检查顶层与 `presentation` 嵌套对象）标记隐藏/禁用且符合套餐字段的条目，图片条目还要求带可用的 `imageGenConstraint.extra.whConfig` 约束；目录返回 `maxContextLength` / `maxOutputLength` / `costInput` / `costOutput` / `usageMultiplier` / `free` 时覆盖静态值，读不到就不猜；`rate` 只认 `usageMultiplier`（顶层或 `presentation.usageMultiplier`），不接受 `rate` / `coefficient` / `multiplier` 猜测；`free` 只认显式 `true`。账号套餐判定（`accountEntitlementsOf`）优先显式布尔、VIP 等级与 `effectiveMemberName`；存在 `effectiveMemberName` 时忽略 `teamName`，泛化团队名（如 `设计团队`）不算付费。
-- **保守剔除**：`自由灵感模版 (I2I)-image`（`zi_you_ling_gan`，文本生图上游 400「模型约束不存在」）与 `deepseek-v4.1-flash-1017`（上游聊天接口实测 400「模型不存在」/ `CE-001`）不列在模型表；默认静态可用目录为 49 个可用模型（24 文本 + 6 图片 + 19 视频）。账号目录中不存在的条目不列，例如账号 `/models` 未返回 `GPT-6.1 Sol` 时该条目不列。
+- **保守剔除**：`自由灵感模版 (I2I)-image`（`zi_you_ling_gan`，文本生图上游 400「模型约束不存在」）与 `deepseek-v4.1-flash-1017`、`deepseek-v4-flash-0731`、`glm-5.2`、`kimi-k2.6`、`deepseek-v4-pro`（上游聊天接口实测 400「模型不存在, 请检查模型名称是否正确」）不列在模型表；默认静态可用目录为 45 个可用模型（20 文本 + 6 图片 + 19 视频）。账号目录中不存在的条目不列，例如账号 `/models` 未返回 `GPT-6.1 Sol` 时该条目不列。
 - **缓存与回退**：账号目录按 Cookie 的 SHA-256 短哈希为键缓存，TTL 5 分钟（`DDESIGN_CATALOG_TTL_MS`）+ single-flight；目录读取失败/为空/与本地目录无匹配时回退静态可用目录（非空），并带 `Symbol.for("magpie.fellBack") = true` 与 `Symbol.for("magpie.fellBackWhy")` 原因；无登录时不打上游、返回静态目录且不标回退；宿主传入的 abort signal 会传到文本与媒体目录请求，abort 时挂起的媒体请求立即中止并回退静态目录（不等 30 秒超时）。
 - **上下文与 tag**：真实上下文 `>= 1,000,000` 的文本模型统一写 `limit.context = 1,000,000`（前端 `ctxShort` 显示 1M，不写 1,048,576 / 1,050,000 / 1,178,000 以免变成 1.0M/1.1M/1.2M），不写上下文 `tag`；若已有非上下文 tag，剥离所有旧上下文片段（`1M` / `256K` / `上下文` 等，如 `1M+beta` → `beta`、`1M+256K·beta` → `beta`）后保留原 tag；`< 1,000,000` 的模型保留真实 `limit.context`，并写 `tag = Math.round(context/1000) + "K"`（如 `991K`、`262K`、`256K`、`200K`）；循环剥离已有 tag 里的所有旧上下文 token（如 `256K·beta`、`上下文·229K`）后再优先合并为紧凑形式 `上下文·原tag`（如 `256K·beta` → `262K·beta`），不重复残留，并按代码点截断到 ≤16 字，避免拆开代理对（emoji 等）。
 - **文本公开 id**：文本模型对外 id 为干净 slug，显示名字母数字包含 id 字母数字且全目录不重名（避免宿主前端 rawId/tell 规则露出原始 id 小字）；上游真实 id 保留在 `apiId` / `api.id`（如 `kimi-k2.7-code` → `moonshot/kimi-k2.7-code`）。旧公开 id（`moonshot/kimi-k2.7-code`、`MiniMax/MiniMax-M3`、`bedrock/claude-sonnet-5`、`vertex/claude-sonnet-5`）只作请求别名兼容，不列在模型表里；能力、上下文、输出、费用等元数据不变。
 - 堆豆成本（上游目录 `pointRule`）：图片 10 / 25 / 60 堆豆；视频 14–90 堆豆（最低 `HappyWan` I2V 14）。插件不把堆豆写进 `cost`（宿主 `cost` 是 USD/百万 token）。
 
-### 文本（24）
+### 文本（20）
 
 | 模型 id | 显示名 | 上下文（limit.context） | tag | 输出 | reasoning | tools | vision | video 输入 | cost（USD/百万 token） |
 |---|---|---:|---|---:|---|---|---|---|---|
@@ -96,12 +96,8 @@
 | `kimi-k2.7-code` | Kimi K2.7 Code | 262144 | 262K | 46384 | 是 | 是 | 是 | 是 | 0.15 / 0.6 |
 | `minimax-m3` | MiniMax-M3 | 1000000 | — | 524288 | 是 | 是 | 是 | 是 | 0.15 / 0.6 |
 | `gemini-3.5-flash` | — | 1000000（原始 1048576） | — | 65536 | 是 | 是 | 是 | 是 | 0.15 / 0.6 |
-| `glm-5.2` | — | 1000000 | — | 128000 | 是 | 是 | 否 | 否 | 1.74 / 3.48 |
 | `qwen3.7-plus` | — | 1000000 | — | 64000 | 是 | 是 | 是 | 是 | 1.74 / 3.48 |
 | `qwen3.7-max` | — | 1000000 | — | 64000 | 是 | 是 | 否 | 否 | 1.74 / 3.48 |
-| `deepseek-v4-pro` | — | 1000000 | — | 384000 | 是 | 是 | 否 | 否 | 1.74 / 3.48 |
-| `deepseek-v4-flash-0731` | DeepSeek V4 Flash 0731 | 1000000（原始 1050000） | — | 384000 | 是 | 是 | 否 | 否 | 0.14 / 0.28 |
-| `kimi-k2.6` | — | 256000 | 256K | 65500 | 是 | 是 | 是 | 否 | 0.14 / 0.28 |
 | `gpt-5.6-terra` | — | 1000000（原始 1178000） | — | 128000 | 是 | 是 | 是 | 否 | 10 / 45 |
 | `gpt-5.6-luna` | — | 1000000（原始 1178000） | — | 128000 | 是 | 是 | 是 | 否 | 10 / 45 |
 | `gpt-5.6-sol` | — | 1000000（原始 1178000） | — | 128000 | 是 | 是 | 是 | 否 | 10 / 45 |
@@ -263,9 +259,9 @@ NOTICE.md / CHANGELOG.md    来源记录 / 变更记录
 - **重试边界**：只在输出前重试（网络错误、首包超时、空流、502/503/504）；429 不自动重试，透传 `Retry-After` 并开启本地冷却；媒体建任务不重试。
 - **403 改写**：上游 403 正文不原样透传，改为结构化 JSON + 中文 `hint`（有意偏离）。
 - **模型回显**：聊天补全 JSON/SSE 的顶层 `model` 统一改写为请求对应的公开 id（未知 raw id、真实换模型、缺失 model 均写请求公开 id）；无 choices 且无 model 的 HTTP 200 业务错误原样透传。
-- **模型 id**：文本公开 id（`kimi-k2.7-code`、`minimax-m3`、`claude-sonnet-5-bedrock`、`claude-sonnet-5-vertex`、`deepseek-v4-flash-0731`、`gemini-3-pro-preview`）使用干净 slug，`apiId` 保留上游真实 id；旧公开 id 作为请求别名兼容。
+- **模型 id**：文本公开 id（`kimi-k2.7-code`、`minimax-m3`、`claude-sonnet-5-bedrock`、`claude-sonnet-5-vertex`、`gemini-3-pro-preview`）使用干净 slug，`apiId` 保留上游真实 id；旧公开 id 作为请求别名兼容。
 - **账号可用性字段**：`/api/agent/v1/models` 响应解析覆盖 `value` / `maxContextLength` / `maxOutputLength` / `costInput` / `costOutput` / `toolCall` / `inputModalities` / `supportsTemperature` 等，并兼容 `visible` / `enable` / `accessible` / `enabled` / `status` / `vipOnly` 等常见字段（含 `"FALSE"` / `"TRUE"` 大小写与 `status:"DELETED"`）；结构变化导致无匹配时回退静态目录并标记原因。账号权限判定中，泛化 `teamName` 不判付费，`rate` 只认 `usageMultiplier`。
-- **媒体**：视频参考图/参考视频、图片编辑未接；`自由灵感模版 (I2I)-image` 与 `deepseek-v4.1-flash-1017` 从模型表始终剔除（前者上游文本生图返回 400「模型约束不存在」，后者上游聊天接口实测 400「模型不存在」/ `CE-001`；账号目录返回也不恢复）。
+- **媒体**：视频参考图/参考视频、图片编辑未接；`自由灵感模版 (I2I)-image` 与 `deepseek-v4.1-flash-1017`、`deepseek-v4-flash-0731`、`glm-5.2`、`kimi-k2.6`、`deepseek-v4-pro` 从模型表始终剔除（前者上游文本生图返回 400「模型约束不存在」，后者上游聊天接口实测 400「模型不存在, 请检查模型名称是否正确」；账号目录返回也不恢复）。
 - **签到**：默认只领每日签到；其余任务需 `checkinClaimTasks` 或 `DDESIGN_CHECKIN_CLAIM_TASKS` 开关；captcha 如实报告不代解。
 - **导出账号**：默认导出明文凭据到 `~/Downloads`（二次确认、`0600`、Windows ACL 提示）；可用 `exportRedact` 或 `DDESIGN_EXPORT_REDACT=1` 导出脱敏副本。
 - **登录**：只支持浏览器 Cookie 登录，没有 API Key 或令牌登录，也没有自动续期；Cookie 失效要重新走浏览器登录。

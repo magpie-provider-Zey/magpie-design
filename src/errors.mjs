@@ -9,6 +9,7 @@ const QUOTA_CODE = /402|QUOTA|CREDIT|BALANCE|INSUFFICIENT|NO_QUOTA|POINT|余额|
 const FORBIDDEN_CODE = /403|FORBIDDEN|NO_PERMISSION|PERMISSION_DENIED|无权限|禁止/i
 const NOT_FOUND_CODE = /404|NOT_FOUND|NOT_FOUND_ERROR|不存在/i
 const BAD_REQUEST_CODE = /400|BAD_REQUEST|INVALID|VALIDATION|参数/i
+const MODEL_NOT_FOUND_TEXT = /模型不存在|模型未在当前模型目录中发布|model[\s_-]?(?:not[\s_-]?found|does\s+not\s+exist|not\s+(?:published|listed|in\s+(?:the\s+)?(?:current\s+)?model\s+catalog))/i
 
 const RISK_FORBIDDEN_TEXT = /风控|风险(?:拦截|控制)|访问(?:过于)?频繁|操作(?:过于)?频繁|请求(?:过于)?频繁|频率(?:过快|过高)|限流|人机验证|验证码|滑块|环境异常|账号异常|异常(?:请求|操作|流量)|risk[ _-]?(?:control|blocked)|too[ _-]?many|rate[ _-]?limit|frequent/i
 const CONTENT_FORBIDDEN_TEXT = /内容(?:审核|安全|违规|过滤|不合规|不适当)|审核未通过|违规内容|敏感(?:词|内容)|不合规|content[ _-]?(?:filter|policy|moderation)|sensitive|moderation|inappropriate|unsafe|policy[ _-]?violation/i
@@ -91,6 +92,8 @@ function statusOfCode(code) {
 }
 
 export function statusOfBusiness(code, message = "") {
+  // 上游用 HTTP 200 + code "500" 包装「模型未在当前模型目录中发布」；按语义归 404，不让泛化 code 吞掉。
+  if (MODEL_NOT_FOUND_TEXT.test(message)) return 404
   const byCode = statusOfCode(code)
   if (byCode) return byCode
   if (LOGIN_EXPIRED_TEXT.test(message)) return 401

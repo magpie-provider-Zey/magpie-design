@@ -93,13 +93,16 @@ if (plugin) {
     else if (entry.capabilities?.output?.video) byKind.video += 1
     else byKind.text += 1
   }
-  check(entries.length === 49, `模型总数 ${entries.length}（期望 49）`, "24 文本 + 6 图片 + 19 视频（已剔除已知不可用与已下线项）")
-  check(byKind.text === 24 && byKind.image === 6 && byKind.video === 19, `分类 文本 ${byKind.text} / 图片 ${byKind.image} / 视频 ${byKind.video}`, "期望 24 / 6 / 19")
+  check(entries.length === 45, `模型总数 ${entries.length}（期望 45）`, "20 文本 + 6 图片 + 19 视频（已剔除已知不可用与已下线项）")
+  check(byKind.text === 20 && byKind.image === 6 && byKind.video === 19, `分类 文本 ${byKind.text} / 图片 ${byKind.image} / 视频 ${byKind.video}`, "期望 20 / 6 / 19")
   check(new Set(entries.map(([, entry]) => entry.id)).size === entries.length, "模型 id 唯一", "重复 id")
   check(entries.filter(([, entry]) => entry.capabilities?.output?.image).every(([id]) => /image/iu.test(id)), "图片模型 id 均含 image", "宿主供图判据")
   check(entries.filter(([, entry]) => entry.capabilities?.output?.video).every(([, entry]) => entry.capabilities.input.image === true), "视频模型均声明 input.image", "I2V/V2V 首帧输入")
   check(entries.filter(([, entry]) => entry.capabilities?.output?.text).every(([, entry]) => entry.limit?.context > 0 && entry.limit?.output > 0), "文本模型 limit 齐全", "context/output")
   check(entries.find(([id]) => id === "自由灵感模版 (I2I)-image") === undefined, "已知不可用的自由灵感模版不列在模型表", "上游 400 模型约束不存在")
+  for (const id of ["deepseek-v4.1-flash-1017", "deepseek-v4-flash-0731", "glm-5.2", "kimi-k2.6", "deepseek-v4-pro"]) {
+    check(entries.find(([key]) => key === id) === undefined, `已下线的 ${id} 不列在模型表`, "上游聊天接口实测 400「模型不存在」")
+  }
   const idKeyOf = (value) => String(value ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "")
   const textEntries = entries.filter(([, entry]) => entry.capabilities?.output?.text)
   check(textEntries.every(([, entry]) => entry.limit.context < 1_000_000 || entry.limit.context === 1_000_000), "文本模型 >=1M 上下文统一 1,000,000", "前端 ctxShort 才会显示 1M")
@@ -131,18 +134,17 @@ if (plugin) {
     "minimax-m3": "MiniMax/MiniMax-M3",
     "claude-sonnet-5-bedrock": "bedrock/claude-sonnet-5",
     "claude-sonnet-5-vertex": "vertex/claude-sonnet-5",
-    "deepseek-v4-flash-0731": "deepseek-v4-flash-0731",
     "gemini-3-pro-preview": "gemini-3-pro-preview",
   }
-  check(Object.entries(expectedApiIds).every(([id, apiId]) => entries.find(([key]) => key === id)?.[1]?.apiId === apiId), "6 个清理模型公开 id 映射上游 apiId", "id/apiId 映射")
+  check(Object.entries(expectedApiIds).every(([id, apiId]) => entries.find(([key]) => key === id)?.[1]?.apiId === apiId), "在列清理模型公开 id 映射上游 apiId", "id/apiId 映射")
   const cfg = {}
   if (typeof plugin.config === "function") await plugin.config(cfg)
   const configured = cfg.provider?.ddesign?.models ?? {}
   check(configured["gemini-3.5-flash"]?.limit?.context === 1_000_000 && configured["kimi-k2.7-code"]?.tag === "262K", "config 钩子同步 1M 封顶与 K tag", "config 旧值不得压过新值")
-  const customCfg = { provider: { ddesign: { models: { "my-custom-model": { id: "my-custom-model", name: "My Custom" }, "自由灵感模版 (I2I)-image": { id: "自由灵感模版 (I2I)-image" } } } } }
+  const customCfg = { provider: { ddesign: { models: { "my-custom-model": { id: "my-custom-model", name: "My Custom" }, "自由灵感模版 (I2I)-image": { id: "自由灵感模版 (I2I)-image" }, "deepseek-v4-flash-0731": { id: "deepseek-v4-flash-0731" } } } } }
   if (typeof plugin.config === "function") await plugin.config(customCfg)
   const customModels = customCfg.provider?.ddesign?.models ?? {}
-  check(customModels["my-custom-model"]?.name === "My Custom" && customModels["自由灵感模版 (I2I)-image"] === undefined, "config 钩子保留用户自定义条目并剔除已确认下架的静态模型", "不要误删用户自定义条目")
+  check(customModels["my-custom-model"]?.name === "My Custom" && customModels["自由灵感模版 (I2I)-image"] === undefined && customModels["deepseek-v4-flash-0731"] === undefined, "config 钩子保留用户自定义条目并剔除已确认下架的静态模型", "不要误删用户自定义条目")
 }
 
 console.log("")
